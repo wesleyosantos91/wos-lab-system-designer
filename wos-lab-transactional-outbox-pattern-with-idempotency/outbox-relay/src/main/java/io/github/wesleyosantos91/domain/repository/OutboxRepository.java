@@ -13,4 +13,6 @@ public interface OutboxRepository {
     void markPublished(UUID id, Instant publishedAt);
 
     void markFailed(UUID id, String lastError, Instant nextAvailableAt);
+
+    int recoverStuckLocks(Instant lockedBefore);
 }

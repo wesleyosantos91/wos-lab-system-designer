@@ -14,5 +14,6 @@ public record OutboxPublisherProperties(
         @DefaultValue("5") int maxAttempts,
         @DefaultValue("30s") Duration lockTimeout,
         @DefaultValue("1s") Duration backoffBase,
-        @DefaultValue("5m") Duration backoffMax) {
+        @DefaultValue("5m") Duration backoffMax,
+        @DefaultValue("30s") Duration lockRecoveryInterval) {
 }

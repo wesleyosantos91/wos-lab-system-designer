@@ -91,4 +91,15 @@ public class JdbcOutboxRepository implements OutboxRepository {
                 WHERE id = :id
                 """, params);
     }
+
+    @Override
+    public int recoverStuckLocks(Instant lockedBefore) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("lockedBefore", Timestamp.from(lockedBefore));
+        return jdbcTemplate.update("""
+                UPDATE tb_message_outbox
+                SET status = 'PENDING', locked_at = NULL, locked_by = NULL
+                WHERE status = 'PROCESSING' AND locked_at < :lockedBefore
+                """, params);
+    }
 }
