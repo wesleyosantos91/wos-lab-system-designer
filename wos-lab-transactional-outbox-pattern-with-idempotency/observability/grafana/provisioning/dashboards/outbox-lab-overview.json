@@ -5,6 +5,7 @@
   "version": 1,
   "editable": true,
   "timezone": "browser",
+  "tags": ["outbox-lab", "SRE"],
   "time": {
     "from": "now-1h",
     "to": "now"
@@ -12,128 +13,349 @@
   "refresh": "10s",
   "panels": [
     {
+      "id": 100,
+      "type": "row",
+      "title": "Alertas ativos e SLIs",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0},
+      "collapsed": false,
+      "panels": []
+    },
+    {
       "id": 1,
-      "title": "Payment idempotency outcomes",
-      "type": "timeseries",
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
-      "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "targets": [
-        {
-          "expr": "sum by (outcome) (rate(payment_idempotency_outcome_total[1m]))",
-          "legendFormat": "{{outcome}}",
-          "refId": "A"
-        }
-      ]
+      "title": "Alertas ativos (Alertmanager)",
+      "description": "Alertas atualmente firing/pending no Alertmanager, agrupados por nome e serviço.",
+      "type": "alertlist",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 1},
+      "options": {
+        "alertmanager": "Alertmanager",
+        "dashboardAlerts": false,
+        "groupMode": "default",
+        "maxItems": 20,
+        "sortOrder": 1,
+        "viewMode": "list",
+        "stateFilter": {"firing": true, "pending": true, "noData": false, "normal": false, "error": true},
+        "alertInstanceLabelFilter": ""
+      }
     },
     {
       "id": 2,
-      "title": "Outbox publish rate (success vs failure)",
-      "type": "timeseries",
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
+      "title": "Outbox lag agora",
+      "description": "Idade do evento PENDING/FAILED mais antigo ainda não publicado.",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 6, "x": 12, "y": 1},
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "targets": [
-        {
-          "expr": "sum by (outcome) (rate(outbox_publish_total[1m]))",
-          "legendFormat": "{{outcome}}",
-          "refId": "A"
-        }
-      ]
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 60},
+              {"color": "red", "value": 300}
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "graphMode": "area", "colorMode": "background"},
+      "targets": [{"expr": "outbox_lag_seconds", "refId": "A"}]
     },
     {
       "id": 3,
-      "title": "Outbox dead-letter rate",
-      "type": "timeseries",
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+      "title": "Dead-lettered (15m)",
+      "description": "Eventos enviados para payment-events-dlq nos últimos 15 minutos.",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 6, "x": 18, "y": 1},
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "targets": [
-        {
-          "expr": "rate(outbox_dead_letter_total[5m])",
-          "legendFormat": "dead-lettered/s",
-          "refId": "A"
-        }
-      ]
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "red", "value": 1}
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "graphMode": "area", "colorMode": "background"},
+      "targets": [{"expr": "sum(increase(outbox_dead_letter_total[15m])) or on() vector(0)", "refId": "A"}]
     },
     {
       "id": 4,
-      "title": "Outbox lag (oldest pending/failed event)",
-      "type": "timeseries",
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+      "title": "Taxa de erro HTTP /v1/payments (5m)",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 6, "x": 12, "y": 5},
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "fieldConfig": {
-        "defaults": {"unit": "s"},
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 0.02},
+              {"color": "red", "value": 0.05}
+            ]
+          }
+        },
         "overrides": []
       },
-      "targets": [
-        {
-          "expr": "outbox_lag_seconds",
-          "legendFormat": "lag",
-          "refId": "A"
-        }
-      ]
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "graphMode": "area", "colorMode": "background"},
+      "targets": [{
+        "expr": "sum(rate(http_server_requests_milliseconds_count{uri=\"/v1/payments\",outcome=\"SERVER_ERROR\"}[5m])) / sum(rate(http_server_requests_milliseconds_count{uri=\"/v1/payments\"}[5m])) or on() vector(0)",
+        "refId": "A"
+      }]
     },
     {
       "id": 5,
-      "title": "Outbox publish batch duration (p95)",
-      "type": "timeseries",
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+      "title": "Taxa de conflito de idempotência (5m)",
+      "type": "stat",
+      "gridPos": {"h": 4, "w": 6, "x": 18, "y": 5},
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "fieldConfig": {
-        "defaults": {"unit": "s"},
+        "defaults": {
+          "unit": "percentunit",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 0.02},
+              {"color": "red", "value": 0.05}
+            ]
+          }
+        },
         "overrides": []
       },
+      "options": {"reduceOptions": {"calcs": ["lastNotNull"]}, "graphMode": "area", "colorMode": "background"},
+      "targets": [{
+        "expr": "sum(rate(payment_idempotency_outcome_total{outcome=\"conflicted\"}[5m])) / sum(rate(payment_idempotency_outcome_total[5m])) or on() vector(0)",
+        "refId": "A"
+      }]
+    },
+
+    {
+      "id": 101,
+      "type": "row",
+      "title": "outbox-api — Golden Signals",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 9},
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 10,
+      "title": "Taxa de requisições por status",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 10},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "reqps"}, "overrides": []},
+      "targets": [{
+        "expr": "sum by (status) (rate(http_server_requests_milliseconds_count{uri=\"/v1/payments\"}[1m]))",
+        "legendFormat": "{{status}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 11,
+      "title": "Taxa de erro (%)",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 10},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "max": 1, "min": 0}, "overrides": []},
+      "targets": [{
+        "expr": "sum(rate(http_server_requests_milliseconds_count{uri=\"/v1/payments\",outcome=\"SERVER_ERROR\"}[5m])) / sum(rate(http_server_requests_milliseconds_count{uri=\"/v1/payments\"}[5m]))",
+        "legendFormat": "erro 5xx",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 12,
+      "title": "Latência /v1/payments (p50/p95/p99)",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 10},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []},
       "targets": [
-        {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(outbox_publish_batch_seconds_bucket[5m])))",
-          "legendFormat": "p95",
-          "refId": "A"
-        }
+        {"expr": "histogram_quantile(0.50, sum by (le) (rate(http_server_requests_milliseconds_bucket{uri=\"/v1/payments\"}[5m])))", "legendFormat": "p50", "refId": "A"},
+        {"expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_milliseconds_bucket{uri=\"/v1/payments\"}[5m])))", "legendFormat": "p95", "refId": "B"},
+        {"expr": "histogram_quantile(0.99, sum by (le) (rate(http_server_requests_milliseconds_bucket{uri=\"/v1/payments\"}[5m])))", "legendFormat": "p99", "refId": "C"}
       ]
     },
     {
-      "id": 6,
-      "title": "HTTP /v1/payments latency (p95)",
+      "id": 13,
+      "title": "Outcomes de idempotência",
       "type": "timeseries",
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 18},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "reqps", "custom": {"fillOpacity": 30, "stacking": {"mode": "normal"}}}, "overrides": []},
+      "targets": [{
+        "expr": "sum by (outcome) (rate(payment_idempotency_outcome_total[1m]))",
+        "legendFormat": "{{outcome}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 14,
+      "title": "HikariCP — outbox-api",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 18},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "targets": [
+        {"expr": "hikaricp_connections_active{exported_job=\"outbox-api\"}", "legendFormat": "active", "refId": "A"},
+        {"expr": "hikaricp_connections_idle{exported_job=\"outbox-api\"}", "legendFormat": "idle", "refId": "B"},
+        {"expr": "hikaricp_connections_pending{exported_job=\"outbox-api\"}", "legendFormat": "pending", "refId": "C"},
+        {"expr": "hikaricp_connections_max{exported_job=\"outbox-api\"}", "legendFormat": "max", "refId": "D"}
+      ]
+    },
+
+    {
+      "id": 102,
+      "type": "row",
+      "title": "outbox-relay — Saúde do outbox",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 26},
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 20,
+      "title": "Publicação: sucesso vs falha",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 8, "x": 0, "y": 27},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "targets": [{
+        "expr": "sum by (outcome) (rate(outbox_publish_total[1m]))",
+        "legendFormat": "{{outcome}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 21,
+      "title": "Taxa de dead-letter",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 8, "x": 8, "y": 27},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "targets": [{
+        "expr": "rate(outbox_dead_letter_total[5m])",
+        "legendFormat": "dead-lettered/s",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 22,
+      "title": "Duração do ciclo de publicação (p50/p95/p99)",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 27},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []},
+      "targets": [
+        {"expr": "histogram_quantile(0.50, sum by (le) (rate(outbox_publish_batch_milliseconds_bucket[5m])))", "legendFormat": "p50", "refId": "A"},
+        {"expr": "histogram_quantile(0.95, sum by (le) (rate(outbox_publish_batch_milliseconds_bucket[5m])))", "legendFormat": "p95", "refId": "B"},
+        {"expr": "histogram_quantile(0.99, sum by (le) (rate(outbox_publish_batch_milliseconds_bucket[5m])))", "legendFormat": "p99", "refId": "C"}
+      ]
+    },
+    {
+      "id": 23,
+      "title": "Outbox lag ao longo do tempo",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 35},
       "datasource": {"type": "prometheus", "uid": "prometheus"},
       "fieldConfig": {
-        "defaults": {"unit": "s"},
+        "defaults": {
+          "unit": "s",
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {"color": "green", "value": null},
+              {"color": "yellow", "value": 60},
+              {"color": "red", "value": 300}
+            ]
+          },
+          "custom": {"thresholdsStyle": {"mode": "line"}}
+        },
         "overrides": []
       },
-      "targets": [
-        {
-          "expr": "histogram_quantile(0.95, sum by (le) (rate(http_server_requests_seconds_bucket{uri=\"/v1/payments\"}[5m])))",
-          "legendFormat": "p95",
-          "refId": "A"
-        }
-      ]
+      "targets": [{"expr": "outbox_lag_seconds", "legendFormat": "lag", "refId": "A"}]
     },
     {
-      "id": 7,
-      "title": "HikariCP active connections",
+      "id": 24,
+      "title": "HikariCP — outbox-relay",
       "type": "timeseries",
-      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 24},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 35},
       "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
       "targets": [
-        {
-          "expr": "hikaricp_connections_active",
-          "legendFormat": "{{pool}}",
-          "refId": "A"
-        }
+        {"expr": "hikaricp_connections_active{exported_job=\"outbox-relay\"}", "legendFormat": "active", "refId": "A"},
+        {"expr": "hikaricp_connections_idle{exported_job=\"outbox-relay\"}", "legendFormat": "idle", "refId": "B"},
+        {"expr": "hikaricp_connections_pending{exported_job=\"outbox-relay\"}", "legendFormat": "pending", "refId": "C"},
+        {"expr": "hikaricp_connections_max{exported_job=\"outbox-relay\"}", "legendFormat": "max", "refId": "D"}
       ]
     },
+
     {
-      "id": 8,
-      "title": "HTTP requests by status",
+      "id": 103,
+      "type": "row",
+      "title": "Infraestrutura (JVM/CPU)",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 43},
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 30,
+      "title": "Heap usado por serviço",
       "type": "timeseries",
-      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 44},
       "datasource": {"type": "prometheus", "uid": "prometheus"},
-      "targets": [
-        {
-          "expr": "sum by (status) (rate(http_server_requests_seconds_count{uri=\"/v1/payments\"}[1m]))",
-          "legendFormat": "{{status}}",
-          "refId": "A"
-        }
-      ]
+      "fieldConfig": {"defaults": {"unit": "bytes"}, "overrides": []},
+      "targets": [{
+        "expr": "sum by (exported_job) (jvm_memory_used_bytes{area=\"heap\"})",
+        "legendFormat": "{{exported_job}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 31,
+      "title": "Pausas de GC (tempo/s)",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 6, "x": 12, "y": 44},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ms"}, "overrides": []},
+      "targets": [{
+        "expr": "sum by (exported_job) (rate(jvm_gc_pause_milliseconds_sum[5m]))",
+        "legendFormat": "{{exported_job}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 32,
+      "title": "CPU do processo",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 6, "x": 18, "y": 44},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "max": 1, "min": 0}, "overrides": []},
+      "targets": [{
+        "expr": "process_cpu_usage",
+        "legendFormat": "{{exported_job}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 33,
+      "title": "Threads JVM vivas",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 52},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "targets": [{
+        "expr": "jvm_threads_live",
+        "legendFormat": "{{exported_job}}",
+        "refId": "A"
+      }]
     }
   ]
 }
