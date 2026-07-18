@@ -3,3 +3,4 @@
 !.env.example
 .localstack/
 **/target/
+docker-compose.override.yml
