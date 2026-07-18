@@ -32,4 +32,25 @@ class CorrelationContextTest {
         assertThat(context.causationId()).isEqualTo("cause-1");
         assertThat(context.traceId()).isEqualTo("trace-1");
     }
+
+    @Test
+    void newRootWithCorrelationIdReusesItForCorrelationAndTraceButGeneratesFreshCausationId() {
+        CorrelationContext context = CorrelationContext.newRoot("incoming-correlation-id");
+
+        assertThat(context.correlationId()).isEqualTo("incoming-correlation-id");
+        assertThat(context.traceId()).isEqualTo("incoming-correlation-id");
+        assertThat(context.causationId())
+                .isNotBlank()
+                .isNotEqualTo("incoming-correlation-id");
+    }
+
+    @Test
+    void newRootWithBlankOrNullCorrelationIdFallsBackToGeneratedRoot() {
+        CorrelationContext fromNull = CorrelationContext.newRoot(null);
+        CorrelationContext fromBlank = CorrelationContext.newRoot("   ");
+
+        assertThat(fromNull.correlationId()).isEqualTo(fromNull.causationId()).isEqualTo(fromNull.traceId());
+        assertThat(fromBlank.correlationId()).isEqualTo(fromBlank.causationId()).isEqualTo(fromBlank.traceId());
+        assertThat(fromNull.correlationId()).isNotEqualTo(fromBlank.correlationId());
+    }
 }

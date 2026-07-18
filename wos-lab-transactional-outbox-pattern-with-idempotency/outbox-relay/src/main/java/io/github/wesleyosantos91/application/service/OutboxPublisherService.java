@@ -6,14 +6,17 @@ import io.github.wesleyosantos91.domain.repository.OutboxRepository;
 import io.github.wesleyosantos91.infrastructure.config.InstanceIdProvider;
 import io.github.wesleyosantos91.infrastructure.config.OutboxPublisherProperties;
 import io.github.wesleyosantos91.message.sqs.OutboxSqsPublisher;
+import io.github.wesleyosantos91.shared.correlation.MdcKeys;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.UUID;
 
 @Service
 public class OutboxPublisherService {
@@ -51,17 +54,35 @@ public class OutboxPublisherService {
                 outboxRepository.claimBatch(properties.batchSize(), properties.maxAttempts(), instanceId));
 
         for (OutboxRecord record : claimed) {
-            try {
-                sqsPublisher.send(record, properties.queueName());
-                requiredTx.executeWithoutResult(status -> outboxRepository.markPublished(record.id(), Instant.now()));
-            } catch (Exception e) {
-                Instant nextAvailableAt = BackoffCalculator.nextAvailableAt(
-                        record.attempts(), properties.backoffBase(), properties.backoffMax(), Instant.now());
-                requiredTx.executeWithoutResult(status ->
-                        outboxRepository.markFailed(record.id(), e.getMessage(), nextAvailableAt));
-                log.warn("Falha ao publicar evento de outbox id={} eventType={} attempt={}: {}",
-                        record.id(), record.eventType(), record.attempts(), e.getMessage());
-            }
+            publishOne(record);
+        }
+    }
+
+    private void publishOne(OutboxRecord record) {
+        try {
+            MDC.put(MdcKeys.CORRELATION_ID, record.correlationId());
+            MDC.put(MdcKeys.CAUSATION_ID, record.causationId());
+            MDC.put(MdcKeys.TRACE_ID, record.traceId());
+            // spanId é sempre gerado aqui: identifica esta tentativa de publicação, não o evento inteiro
+            MDC.put(MdcKeys.SPAN_ID, UUID.randomUUID().toString());
+            MDC.put(MdcKeys.OUTBOX_EVENT_ID, record.id().toString());
+
+            sqsPublisher.send(record, properties.queueName());
+            requiredTx.executeWithoutResult(status -> outboxRepository.markPublished(record.id(), Instant.now()));
+            log.info("Evento de outbox publicado eventType={} attempt={}", record.eventType(), record.attempts());
+        } catch (Exception e) {
+            Instant nextAvailableAt = BackoffCalculator.nextAvailableAt(
+                    record.attempts(), properties.backoffBase(), properties.backoffMax(), Instant.now());
+            requiredTx.executeWithoutResult(status ->
+                    outboxRepository.markFailed(record.id(), e.getMessage(), nextAvailableAt));
+            log.warn("Falha ao publicar evento de outbox eventType={} attempt={}: {}",
+                    record.eventType(), record.attempts(), e.getMessage());
+        } finally {
+            MDC.remove(MdcKeys.CORRELATION_ID);
+            MDC.remove(MdcKeys.CAUSATION_ID);
+            MDC.remove(MdcKeys.TRACE_ID);
+            MDC.remove(MdcKeys.SPAN_ID);
+            MDC.remove(MdcKeys.OUTBOX_EVENT_ID);
         }
     }
 }

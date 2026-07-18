@@ -4,12 +4,14 @@ import io.github.wesleyosantos91.domain.model.OutboxRecord;
 import io.github.wesleyosantos91.domain.repository.OutboxRepository;
 import io.github.wesleyosantos91.infrastructure.config.OutboxPublisherProperties;
 import io.github.wesleyosantos91.message.sqs.OutboxSqsPublisher;
+import io.github.wesleyosantos91.shared.correlation.MdcKeys;
 import io.github.wesleyosantos91.shared.outbox.OutboxStatus;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.MDC;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.TransactionStatus;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -19,10 +21,12 @@ import java.time.Instant;
 import java.util.List;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.lenient;
 import static org.mockito.Mockito.never;
@@ -100,6 +104,53 @@ class OutboxPublisherServiceTest {
 
         verify(outboxRepository).markFailed(eq(record.id()), eq("boom"), any(Instant.class));
         verify(outboxRepository, never()).markPublished(any(), any());
+    }
+
+    @Test
+    void populatesMdcWithRecordCorrelationAndAFreshSpanIdDuringPublishAndClearsItAfterwards() {
+        OutboxRecord record = sampleRecord();
+        when(outboxRepository.claimBatch(anyInt(), anyInt(), anyString())).thenReturn(List.of(record));
+        var observedCorrelationId = new String[1];
+        var observedCausationId = new String[1];
+        var observedTraceId = new String[1];
+        var observedSpanId = new String[1];
+        var observedEventId = new String[1];
+        doAnswer(invocation -> {
+            observedCorrelationId[0] = MDC.get(MdcKeys.CORRELATION_ID);
+            observedCausationId[0] = MDC.get(MdcKeys.CAUSATION_ID);
+            observedTraceId[0] = MDC.get(MdcKeys.TRACE_ID);
+            observedSpanId[0] = MDC.get(MdcKeys.SPAN_ID);
+            observedEventId[0] = MDC.get(MdcKeys.OUTBOX_EVENT_ID);
+            return null;
+        }).when(sqsPublisher).send(any(), anyString());
+
+        service.publishBatch();
+
+        assertThat(observedCorrelationId[0]).isEqualTo(record.correlationId());
+        assertThat(observedCausationId[0]).isEqualTo(record.causationId());
+        assertThat(observedTraceId[0]).isEqualTo(record.traceId());
+        assertThat(observedSpanId[0]).isNotBlank();
+        assertThat(observedEventId[0]).isEqualTo(record.id().toString());
+        assertThat(MDC.get(MdcKeys.CORRELATION_ID)).isNull();
+        assertThat(MDC.get(MdcKeys.CAUSATION_ID)).isNull();
+        assertThat(MDC.get(MdcKeys.TRACE_ID)).isNull();
+        assertThat(MDC.get(MdcKeys.SPAN_ID)).isNull();
+        assertThat(MDC.get(MdcKeys.OUTBOX_EVENT_ID)).isNull();
+    }
+
+    @Test
+    void clearsMdcEvenWhenPublishThrows() {
+        OutboxRecord record = sampleRecord();
+        when(outboxRepository.claimBatch(anyInt(), anyInt(), anyString())).thenReturn(List.of(record));
+        doThrow(new RuntimeException("boom")).when(sqsPublisher).send(any(), anyString());
+
+        service.publishBatch();
+
+        assertThat(MDC.get(MdcKeys.CORRELATION_ID)).isNull();
+        assertThat(MDC.get(MdcKeys.CAUSATION_ID)).isNull();
+        assertThat(MDC.get(MdcKeys.TRACE_ID)).isNull();
+        assertThat(MDC.get(MdcKeys.SPAN_ID)).isNull();
+        assertThat(MDC.get(MdcKeys.OUTBOX_EVENT_ID)).isNull();
     }
 
     private static OutboxRecord sampleRecord() {

@@ -17,3 +17,11 @@ spring:
         secret-key: ${AWS_SECRET_ACCESS_KEY:test}
       sqs:
         endpoint: ${AWS_SQS_ENDPOINT:http://localhost:4566}
+
+logging:
+  structured:
+    format:
+      console: ecs
+  level:
+    io.github.wesleyosantos91: INFO
+    org.springframework.resilience: DEBUG
