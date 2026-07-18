@@ -78,7 +78,9 @@ flowchart LR
     OTEL -.-> JAEGER["Jaeger"]
     OTEL -.-> TEMPO["Tempo"]
     OTEL -.-> PROM["Prometheus"]
+    PROM -.->|"alerts"| AM["Alertmanager"]
     PROM -.-> GRAFANA["Grafana"]
+    AM -.-> GRAFANA
     JAEGER -.-> GRAFANA
     TEMPO -.-> GRAFANA
 ```
@@ -114,7 +116,7 @@ e um conjunto de dados de exemplo para o perfil `local` está em
 | Mapeamento | MapStruct 1.6.3 |
 | Mensageria | AWS SQS (via Spring Cloud AWS), emulado localmente com LocalStack |
 | Resiliência | Spring Framework Resilience (`@Retryable`, `@ConcurrencyLimit`) |
-| Observabilidade | Logs estruturados (JSON/ECS) com correlation-id via MDC; tracing distribuído (Micrometer Tracing + OpenTelemetry, exportado via OTLP); métricas de negócio via Micrometer em `/actuator/metrics` e Prometheus; dashboards Grafana; traces em Jaeger/Tempo |
+| Observabilidade | Logs estruturados (JSON/ECS) com correlation-id via MDC; tracing distribuído (Micrometer Tracing + OpenTelemetry, exportado via OTLP); métricas de negócio via Micrometer em `/actuator/metrics` e Prometheus; alertas via Alertmanager; dashboard Grafana; traces em Jaeger/Tempo |
 | Testes | JUnit 5, Mockito, AssertJ, Testcontainers (PostgreSQL + LocalStack), Awaitility |
 | Qualidade | JaCoCo (cobertura ≥ 90%), PIT (mutation testing, ver [nota](#qualidade-e-cobertura)) |
 | Build | Maven multi-módulo (Maven Wrapper incluso) |
@@ -128,7 +130,7 @@ e um conjunto de dados de exemplo para o perfil `local` está em
 ├── pom.xml                     # Aggregator Maven (BOM de Spring Boot/Spring Cloud AWS/MapStruct)
 ├── docker-compose.yaml         # PostgreSQL, LocalStack, as duas aplicações e a stack de observabilidade
 ├── localstack/init/            # Script que provisiona as filas SQS (payment-events + DLQ)
-├── observability/               # Config da stack de observabilidade (OTel Collector, Tempo, Prometheus, Grafana)
+├── observability/               # Config da stack de observabilidade (OTel Collector, Tempo, Prometheus, Alertmanager, Grafana)
 ├── .env.example                 # Template de variáveis de ambiente (copiar para .env)
 ├── shared-contracts/            # Contratos compartilhados (evento, enums, correlação)
 ├── outbox-api/                  # API produtora: grava pagamento + evento na mesma transação
@@ -164,8 +166,10 @@ docker compose up -d
 Isso inicia o PostgreSQL (porta `5432`), o LocalStack com SQS (porta `4566`,
 já provisionando as filas `payment-events` e `payment-events-dlq` via
 [`localstack/init`](localstack/init)) e a stack de observabilidade: OTel
-Collector, Jaeger (UI em `:16686`), Tempo (`:3200`), Prometheus (`:9090`) e
-Grafana (`:3000`, sem login — acesso anônimo Viewer habilitado). Veja a seção
+Collector, Jaeger (UI em `:16686`), Tempo (`:3200`), Prometheus (`:9090`),
+Alertmanager (`:9093`) e Grafana (`:3000`, sem login — acesso anônimo Viewer
+habilitado, já com o dashboard `Outbox Lab - Overview` e os alertas ativos
+visíveis assim que as duas aplicações começarem a gerar tráfego). Veja a seção
 [Observabilidade](#observabilidade) para detalhes.
 
 ### 3. Compilar todos os módulos
@@ -397,13 +401,18 @@ Tracing distribuído (Micrometer Tracing + bridge OpenTelemetry, via
 |---|---|---|
 | **Jaeger** | Backend de tracing (ingestão OTLP nativa) | http://localhost:16686 |
 | **Tempo** | Backend de tracing alternativo (mesmo trace chega nos dois, para comparação) | via Grafana ou http://localhost:3200 |
-| **Prometheus** | Scrape do endpoint `:8889/metrics` exportado pelo collector (não faz scrape direto das aplicações) | http://localhost:9090 |
-| **Grafana** | Datasources de Prometheus/Tempo/Jaeger pré-provisionados, dashboard `Outbox Lab - Overview` já incluso | http://localhost:3000 (acesso anônimo Viewer) |
+| **Prometheus** | Scrape do endpoint `:8889/metrics` exportado pelo collector (não faz scrape direto das aplicações) — também avalia as regras de alerta em [`alert-rules.yml`](observability/prometheus/alert-rules.yml) | http://localhost:9090 |
+| **Alertmanager** | Recebe os alertas disparados pelo Prometheus, agrupa e roteia por severidade | http://localhost:9093 |
+| **Grafana** | Datasources de Prometheus/Tempo/Jaeger/Alertmanager pré-provisionados, dashboard `Outbox Lab - Overview` já incluso | http://localhost:3000 (acesso anônimo Viewer) |
 
 Cada requisição HTTP em `outbox-api` e cada ciclo de `publishBatch()` no
 `outbox-relay` (instrumentado via `Observation.createNotStarted(...)`) vira um
 span exportado; a amostragem é 100% por padrão em desenvolvimento
-(`management.tracing.sampling.probability`).
+(`management.tracing.sampling.probability`). Os timers de HTTP e do ciclo de
+publicação exportam histogramas reais (`management.metrics.distribution.percentiles-histogram`),
+o que permite calcular p50/p95/p99 com `histogram_quantile(...)` no Prometheus
+— sem isso, o exporter OTLP só publicaria um único bucket `+Inf`, tornando
+qualquer quantil inútil.
 
 **Nota sobre o Spring Boot 4.1**: o caminho de propriedade do endpoint OTLP de
 tracing mudou em relação ao Boot 3.x — não é mais `management.otlp.tracing.endpoint`,
@@ -411,6 +420,49 @@ e sim `management.opentelemetry.tracing.export.otlp.endpoint` (métricas
 continuam em `management.otlp.metrics.export.url`, sem o prefixo
 `opentelemetry`). As duas aplicações já usam o caminho correto; vale atenção
 se compararem com exemplos baseados em versões anteriores do Spring Boot.
+
+**Nota sobre nomes de métrica**: o exporter OTLP do Micrometer usa a unidade
+base de cada timer no nome da métrica — os timers HTTP e do outbox viram
+`http_server_requests_milliseconds_*`/`outbox_publish_batch_milliseconds_*`
+(milissegundos), não `_seconds_*` como no exporter Prometheus direto do
+Micrometer. Além disso, como o Prometheus faz scrape do **collector**
+(job `otel-collector`) e não das aplicações diretamente, a label `job` de
+cada métrica (com o nome do serviço, ex. `outbox-api`) chega renomeada para
+`exported_job` — é essa label que as queries usam para separar métricas por
+serviço.
+
+### Alertas (Alertmanager)
+
+As regras ficam em [`observability/prometheus/alert-rules.yml`](observability/prometheus/alert-rules.yml)
+e são avaliadas pelo próprio Prometheus, que envia o resultado ao Alertmanager
+([`observability/alertmanager/alertmanager.yml`](observability/alertmanager/alertmanager.yml)):
+
+| Alerta | Severidade | Dispara quando |
+|---|---|---|
+| `OutboxLagHigh` | warning | `outbox_lag_seconds > 60` por 2m |
+| `OutboxLagCritical` | critical | `outbox_lag_seconds > 300` por 1m |
+| `OutboxPublishFailureRateHigh` | warning | > 10% das publicações falhando por 5m |
+| `OutboxDeadLetterEventsDetected` | critical | qualquer evento enviado à DLQ nos últimos 15m |
+| `PaymentIdempotencyConflictRateHigh` | warning | > 5% de conflitos de idempotência por 5m |
+| `HttpServerErrorRateHigh` | critical | > 5% de respostas 5xx em `/v1/payments` por 5m |
+| `HttpLatencyP95High` | warning | p95 de `/v1/payments` acima de 1s por 5m |
+| `HikariConnectionPoolNearExhaustion` | warning | > 90% do pool HikariCP em uso por 5m |
+
+O Alertmanager agrupa por `alertname`/`service` e roteia por `severity`
+(`critical` tem `repeat_interval` mais curto que o padrão), com uma regra de
+inibição que suprime o `warning` equivalente quando o `critical` da mesma
+`alertname`/`service` já está disparado. **Nenhum receiver de notificação real
+está configurado** (Slack/e-mail/PagerDuty exigiriam credenciais que este
+laboratório não tem) — os alertas ficam visíveis no Alertmanager e no Grafana
+(painel "Alertas ativos", que lê o datasource Alertmanager), mas não são
+entregues a ninguém; para produção, adicione um `*_configs` ao receiver
+desejado em `alertmanager.yml`.
+
+Não existe hoje um alerta de "serviço fora do ar": como o Prometheus faz
+scrape apenas do OTel Collector (não de cada aplicação individualmente), a
+métrica padrão `up` não diferencia `outbox-api` de `outbox-relay` — a
+detecção de indisponibilidade de cada serviço é feita pelo `healthcheck` do
+`docker-compose.yaml` (`/actuator/health`), não por uma regra do Prometheus.
 
 ## Testes
 
@@ -463,7 +515,8 @@ SQS via LocalStack). Progresso:
 - [x] Teste de múltiplos publishers concorrentes (mesma tabela, chamadas simultâneas nunca publicam a mesma linha duas vezes)
 - [x] CI (GitHub Actions) rodando `mvn clean verify` a cada push/PR
 - [x] Tracing distribuído (Micrometer Tracing + OpenTelemetry) exportado via OTLP para Jaeger e Tempo através de um OTel Collector
-- [x] Métricas exportadas via OTLP para Prometheus, com dashboard Grafana pré-provisionado
+- [x] Métricas exportadas via OTLP para Prometheus, com histogramas reais (p50/p95/p99) e dashboard Grafana profissional (alertas, SLIs, golden signals, infraestrutura)
+- [x] Alertmanager com regras de alerta cobrindo lag do outbox, falhas de publicação, DLQ, conflitos de idempotência, erros/latência HTTP e saturação do pool de conexões
 - [x] Dead Letter Queue de aplicação para eventos de outbox que esgotam `max-attempts`, com payload de diagnóstico próprio
 
 **Fase 2 (planejada)**:
