@@ -5,7 +5,9 @@ import io.github.wesleyosantos91.application.service.OutboxEventAssembler;
 import io.github.wesleyosantos91.domain.model.OutboxRecord;
 import io.github.wesleyosantos91.shared.event.OutboxEventEnvelope;
 import io.github.wesleyosantos91.shared.event.OutboxMessageAttributeKeys;
+import org.springframework.resilience.annotation.Retryable;
 import org.springframework.stereotype.Component;
+import software.amazon.awssdk.core.exception.SdkException;
 
 @Component
 public class OutboxSqsPublisher {
@@ -18,6 +20,8 @@ public class OutboxSqsPublisher {
         this.eventAssembler = eventAssembler;
     }
 
+    // retry só para SdkException (falha transitória); falhas de negócio propagam direto
+    @Retryable(includes = SdkException.class, maxRetries = 3, delay = 200, multiplier = 2, jitter = 50, maxDelay = 2000)
     public void send(OutboxRecord record, String queueName) {
         OutboxEventEnvelope envelope = eventAssembler.toEnvelope(record);
         sqsTemplate.send(to -> to

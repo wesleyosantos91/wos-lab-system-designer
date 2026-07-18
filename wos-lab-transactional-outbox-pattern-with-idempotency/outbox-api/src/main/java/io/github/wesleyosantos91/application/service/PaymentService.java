@@ -20,6 +20,7 @@ import io.github.wesleyosantos91.core.util.JsonCodec;
 import io.github.wesleyosantos91.core.util.Sleep;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DataIntegrityViolationException;
+import org.springframework.resilience.annotation.ConcurrencyLimit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.support.TransactionTemplate;
 
@@ -60,6 +61,8 @@ public class PaymentService {
         this.objectMapper = objectMapper;
     }
 
+    // limita escrita concorrente por instância; excedente bloqueia (não rejeita)
+    @ConcurrencyLimit(limitString = "${application.outbox.payment.concurrency-limit:50}")
     public IdempotencyOutcome createPayment(CreatePaymentCommand command) {
         String requestHash = CanonicalJsonHasher.sha256Hex(canonicalPayload(command));
         try {
