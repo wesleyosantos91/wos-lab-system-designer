@@ -28,6 +28,10 @@ confiável ao AWS SQS.
 - Preservar os campos de correlação (`correlation_id`, `causation_id`,
   `trace_id`) para rastreabilidade ponta a ponta entre o `outbox-api`, o relay
   e os consumidores finais do evento.
+- Recuperar periodicamente eventos presos em `PROCESSING` além do
+  `lock-timeout` configurado (instância do relay que reivindicou um lote e
+  morreu antes de publicar ou marcar o resultado), devolvendo-os para
+  `PENDING` — ver [Resiliência](#resiliência).
 
 ## Por que um serviço separado do `outbox-api`?
 
@@ -42,9 +46,9 @@ publicação de forma independente da camada que atende requisições de cliente
 io.github.wesleyosantos91/
 ├── Application.java
 ├── message/sqs                         # OutboxSqsPublisher (Spring Cloud AWS SqsTemplate, @Retryable)
-├── application/service                  # OutboxPublisherService (claim → publica → marca), OutboxEventAssembler
-├── domain/{model,repository}             # OutboxRecord, contrato de claim/markPublished/markFailed
-├── infrastructure/{persistence,config}    # SQL explícito do claim, OutboxPublisherProperties, ResilienceConfig
+├── application/service                  # OutboxPublisherService, StuckLockRecoveryService, OutboxEventAssembler
+├── domain/{model,repository}             # OutboxRecord, contrato de claim/markPublished/markFailed/recoverStuckLocks
+├── infrastructure/{persistence,config,metrics}  # SQL explícito do claim, OutboxPublisherProperties, ResilienceConfig, OutboxMetrics
 └── core/{mapper,util}                     # OutboxEventMapper (MapStruct), BackoffCalculator
 ```
 
@@ -68,8 +72,13 @@ pelo Spring Boot sem controllers customizados.
 | `application.outbox.publisher.fixed-delay` | `5s` | Intervalo entre execuções do polling agendado. |
 | `application.outbox.publisher.max-attempts` | `5` | Tentativas antes de deixar o evento em `FAILED` permanente (replay manual). |
 | `application.outbox.publisher.backoff-base` / `backoff-max` | `1s` / `5m` | Limites do backoff exponencial com jitter entre tentativas. |
+| `application.outbox.publisher.lock-timeout` | `30s` | Idade máxima de um lock (`locked_at`) antes de considerá-lo preso. |
+| `application.outbox.publisher.lock-recovery-interval` | `30s` | Intervalo entre execuções do job de recuperação de locks presos. |
 | `spring.threads.virtual.enabled` | `true` | O executor do `@Scheduled` roda em virtual threads do Java 25. |
+| `spring.datasource.hikari.maximum-pool-size` (`DB_POOL_MAX_SIZE`) | `10` | Tamanho máximo do pool de conexões. |
+| `spring.datasource.hikari.minimum-idle` (`DB_POOL_MIN_IDLE`) | `2` | Conexões ociosas mínimas mantidas no pool. |
 | `logging.structured.format.console` | `ecs` (perfil padrão) / desabilitado (perfil `local`) | Formato JSON estruturado dos logs — ver [Observabilidade](#observabilidade). |
+| `management.endpoints.web.exposure.include` | `health,info,metrics` | Endpoints do Actuator expostos — ver [Observabilidade](#observabilidade). |
 
 Os valores padrão já são compatíveis com a infraestrutura provisionada pelo
 [`docker-compose.yaml`](../docker-compose.yaml) da raiz do repositório.
@@ -85,12 +94,24 @@ publicação no MDC, presentes em todo log daquele ciclo — inclusive do
 original no `outbox-api` — detalhes no
 [README principal](../README.md#logs-estruturados-e-correlação).
 
+`OutboxMetrics` registra `outbox.publish.total` (tags `outcome=success|failure`)
+e `outbox.lag.seconds` (idade do evento pendente mais antigo) em
+`/actuator/metrics` — ver
+[Métricas e operação](../README.md#métricas-e-operação) no README principal.
+
 ## Resiliência
 
 `OutboxSqsPublisher.send(...)` usa `@Retryable` (Spring Framework Resilience)
 restrito a `SdkException`, para absorver falhas transitórias do SQS sem
 esperar pelo próximo ciclo de polling — ver
 [README principal](../README.md#resiliência).
+
+`StuckLockRecoveryService` roda em `@Scheduled` (padrão a cada 30s) e devolve
+para `PENDING` qualquer linha presa em `PROCESSING` cujo `locked_at` seja mais
+antigo que `application.outbox.publisher.lock-timeout` — o caso de uma
+instância do relay que reivindicou um lote (`claimBatch`) e morreu antes de
+publicar ou marcar o resultado, o que sem esse job deixaria a mensagem presa
+indefinidamente (o `claimBatch` só busca `status IN ('PENDING','FAILED')`).
 
 ## Como executar
 
@@ -118,15 +139,19 @@ docker build -f Dockerfile -t outbox-relay:local ..
 ```
 
 - **Unitários** (Surefire, fase `test`): `BackoffCalculator`,
-  `OutboxEventAssembler` (incluindo o caminho de payload inválido), e
-  `OutboxPublisherService` com `OutboxRepository`/`OutboxSqsPublisher`
-  mockados (Mockito) — cobrindo os caminhos de sucesso, falha e publisher
-  desabilitado sem depender de containers.
+  `OutboxEventAssembler` (incluindo o caminho de payload inválido),
+  `OutboxMetrics` (contadores e o gauge de lag, incluindo o caminho de erro
+  do repositório), `StuckLockRecoveryService`, e `OutboxPublisherService` com
+  `OutboxRepository`/`OutboxSqsPublisher`/`OutboxMetrics` mockados (Mockito)
+  — cobrindo os caminhos de sucesso, falha e publisher desabilitado sem
+  depender de containers.
 - **Integração** (Failsafe, fases `integration-test`/`verify`, sufixo `*IT`):
   publicação real de ponta a ponta contra Postgres e um SQS real via
   [Testcontainers](https://testcontainers.com/) (`LocalStackContainer`,
   imagem *community* — sem exigir `LOCALSTACK_AUTH_TOKEN`), incluindo o
-  cenário de falha de publicação com `markFailed` + backoff.
+  cenário de falha de publicação com `markFailed` + backoff, a recuperação de
+  um evento preso em `PROCESSING`, e duas chamadas concorrentes de
+  `publishBatch()` nunca publicando a mesma linha duas vezes.
 
 Cobertura de linha (JaCoCo) atual: **100%**, com gate de 90% mínimo aplicado
 no `mvn verify`. Detalhes do setup de qualidade no

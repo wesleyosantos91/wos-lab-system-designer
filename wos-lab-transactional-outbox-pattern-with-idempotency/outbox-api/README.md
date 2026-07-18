@@ -106,7 +106,10 @@ io.github.wesleyosantos91/
 | `application.outbox.idempotency.conflict-wait-timeout` | `2s` | Tempo máximo de espera antes de responder `503`. |
 | `application.outbox.payment.concurrency-limit` | `50` | Limite de escritas concorrentes de pagamento por instância (`@ConcurrencyLimit`). |
 | `spring.threads.virtual.enabled` | `true` | Tomcat processa requisições em virtual threads do Java 25. |
+| `spring.datasource.hikari.maximum-pool-size` (`DB_POOL_MAX_SIZE`) | `20` | Tamanho máximo do pool de conexões. |
+| `spring.datasource.hikari.minimum-idle` (`DB_POOL_MIN_IDLE`) | `5` | Conexões ociosas mínimas mantidas no pool. |
 | `logging.structured.format.console` | `ecs` (perfil padrão) / desabilitado (perfil `local`) | Formato JSON estruturado dos logs — ver [Observabilidade](#observabilidade). |
+| `management.endpoints.web.exposure.include` | `health,info,metrics` | Endpoints do Actuator expostos — ver [Observabilidade](#observabilidade). |
 
 Os valores padrão já são compatíveis com a infraestrutura provisionada pelo
 [`docker-compose.yaml`](../docker-compose.yaml) da raiz do repositório.
@@ -121,6 +124,11 @@ inclusive dos beans de resiliência (`@ConcurrencyLimit`). O mesmo
 `correlationId` acompanha o evento de outbox gerado por aquele pagamento,
 permitindo rastrear o fluxo completo (API → outbox → `outbox-relay` → SQS) —
 detalhes no [README principal](../README.md#logs-estruturados-e-correlação).
+
+`PaymentMetrics` registra `payment.idempotency.outcome.total` (tags
+`outcome=fresh|replayed|conflicted`) em `/actuator/metrics`, e
+`/actuator/health` é usado pelo healthcheck do `docker-compose.yaml` — ver
+[Métricas e operação](../README.md#métricas-e-operação) no README principal.
 
 ## Resiliência
 
@@ -154,7 +162,7 @@ docker build -f Dockerfile -t outbox-api:local ..
 ```
 
 - **Unitários** (Surefire, fase `test`): validador de moeda, exceções de
-  domínio.
+  domínio, `CorrelationIdFilter`, `PaymentMetrics`.
 - **Integração** (Failsafe, fases `integration-test`/`verify`, sufixo `*IT`):
   criação, replay, conflito, timeout de idempotência, concorrência (20
   requisições simultâneas) e rollback total — todos via

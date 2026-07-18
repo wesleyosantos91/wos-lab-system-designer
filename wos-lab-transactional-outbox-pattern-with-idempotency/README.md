@@ -1,5 +1,6 @@
 # Transactional Outbox Pattern with Idempotency
 
+[![CI](https://github.com/wesleyosantos91/wos-lab-system-designer/actions/workflows/outbox-lab-ci.yml/badge.svg)](https://github.com/wesleyosantos91/wos-lab-system-designer/actions/workflows/outbox-lab-ci.yml)
 [![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](../LICENSE)
 [![Java](https://img.shields.io/badge/Java-25-orange.svg)](https://openjdk.org/projects/jdk/25/)
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.0-brightgreen.svg)](https://spring.io/projects/spring-boot)
@@ -103,11 +104,12 @@ e um conjunto de dados de exemplo para o perfil `local` está em
 | Mapeamento | MapStruct 1.6.3 |
 | Mensageria | AWS SQS (via Spring Cloud AWS), emulado localmente com LocalStack |
 | Resiliência | Spring Framework Resilience (`@Retryable`, `@ConcurrencyLimit`) |
-| Observabilidade | Logs estruturados (JSON/ECS) com correlation-id/span-id propagados via MDC |
+| Observabilidade | Logs estruturados (JSON/ECS) com correlation-id/span-id propagados via MDC; métricas de negócio via Micrometer em `/actuator/metrics` |
 | Testes | JUnit 5, Mockito, AssertJ, Testcontainers (PostgreSQL + LocalStack), Awaitility |
 | Qualidade | JaCoCo (cobertura ≥ 90%), PIT (mutation testing, ver [nota](#qualidade-e-cobertura)) |
 | Build | Maven multi-módulo (Maven Wrapper incluso) |
-| Orquestração local | Docker Compose (Postgres, LocalStack e as duas aplicações, via Dockerfile multi-stage) |
+| Orquestração local | Docker Compose (Postgres, LocalStack e as duas aplicações, via Dockerfile multi-stage, com healthchecks) |
+| CI | GitHub Actions (`mvn clean verify` a cada push/PR) |
 
 ## Estrutura do repositório
 
@@ -302,6 +304,37 @@ a resolver o classpath de `integration-test` através desse artefato
 reempacotado (`BOOT-INF/classes/...`), causando `NoClassDefFoundError` em
 todos os testes de integração.
 
+Os dois serviços no `docker-compose.yaml` têm `healthcheck` próprio (`wget
+--spider` contra `/actuator/health`), então `docker compose ps` reflete se a
+aplicação realmente subiu — não só se o container está rodando.
+
+## Métricas e operação
+
+Ambos os serviços expõem `/actuator/health`, `/actuator/info` e
+`/actuator/metrics` (`management.endpoints.web.exposure.include`). Além das
+métricas padrão do Spring Boot/Micrometer (JVM, HTTP, HikariCP), cada serviço
+registra métricas de negócio próprias:
+
+| Serviço | Métrica | O que mede |
+|---|---|---|
+| `outbox-api` | `payment.idempotency.outcome.total{outcome=fresh\|replayed\|conflicted}` | Contagem de pagamentos criados, respostas replayed e conflitos de idempotência. |
+| `outbox-relay` | `outbox.publish.total{outcome=success\|failure}` | Contagem de publicações bem-sucedidas e falhas no SQS. |
+| `outbox-relay` | `outbox.lag.seconds` | Idade (em segundos) do evento `PENDING`/`FAILED` mais antigo ainda não publicado — o principal indicador de saúde do outbox. |
+
+`outbox-relay` também roda um `StuckLockRecoveryService` agendado
+(`application.outbox.publisher.lock-recovery-interval`, padrão 30s) que
+devolve para `PENDING` qualquer evento preso em `PROCESSING` além do
+`lock-timeout` configurado — o cenário de uma instância do relay que
+reivindicou um lote e morreu antes de publicar ou marcar o resultado.
+
+O pool de conexões (HikariCP) tem tamanho explícito em vez de depender do
+default (`application.outbox.api`: 20 conexões / `outbox-relay`: 10),
+configurável via `DB_POOL_MAX_SIZE`/`DB_POOL_MIN_IDLE`. Vale notar que chamadas
+JDBC bloqueantes podem "pinar" uma virtual thread à sua carrier thread
+subjacente — o pool de conexões continua sendo o limite real de paralelismo
+de acesso ao banco, independentemente de quantas virtual threads estejam
+em voo.
+
 ## Testes
 
 Cada módulo combina testes unitários (JUnit 5 + Mockito, executados pelo
@@ -346,13 +379,17 @@ SQS via LocalStack). Progresso:
 - [x] Logs estruturados (JSON/ECS) com correlation-id/span-id propagados via MDC entre `outbox-api` e `outbox-relay`
 - [x] Virtual threads do Java 25 habilitadas em ambos os serviços
 - [x] Dockerfiles multi-stage (Java 25, `UseCompactObjectHeaders`) e `docker-compose` buildando as duas aplicações
+- [x] Healthchecks de `outbox-api`/`outbox-relay` no `docker-compose.yaml` via `/actuator/health`
+- [x] Métricas de negócio (lag do outbox, contadores de publicação e de outcome de idempotência) expostas em `/actuator/metrics`
+- [x] Pool de conexões (HikariCP) dimensionado explicitamente em vez de depender do default
+- [x] Job de recuperação de locks presos (`locked_at`/`lock-timeout`) — mensagens de uma instância do relay que morreu em `PROCESSING` voltam para `PENDING`
+- [x] Teste de múltiplos publishers concorrentes (mesma tabela, chamadas simultâneas nunca publicam a mesma linha duas vezes)
+- [x] CI (GitHub Actions) rodando `mvn clean verify` a cada push/PR
 
 **Fase 2 (planejada)**:
 
 - [ ] Tracing distribuído (OpenTelemetry/Micrometer Tracing) — hoje a correlação entre serviços é por `correlation_id`/MDC, sem spans/exportação para um backend de tracing
-- [ ] Catálogo completo de métricas (lag do outbox, taxa de conflito de idempotência)
-- [ ] Job de recuperação de locks presos (`locked_at`/`lock-timeout`)
-- [ ] Testes de falha do SQS e múltiplos publishers concorrentes
+- [ ] Testes de falha do SQS (throttling, indisponibilidade do broker)
 - [ ] `scripts/test-local.sh`, ADRs e polimento final do README
 
 ## Licença
