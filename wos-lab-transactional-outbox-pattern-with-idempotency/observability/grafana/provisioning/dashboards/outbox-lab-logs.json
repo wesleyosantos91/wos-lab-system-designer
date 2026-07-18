@@ -1,0 +1,116 @@
+{
+  "title": "Outbox Lab - Logs",
+  "uid": "outbox-lab-logs",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "timezone": "browser",
+  "tags": ["outbox-lab", "SRE", "logs"],
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "refresh": "10s",
+  "templating": {
+    "list": [
+      {
+        "name": "service",
+        "type": "query",
+        "datasource": {"type": "loki", "uid": "loki"},
+        "query": "label_values(service)",
+        "refresh": 2,
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "current": {"text": "All", "value": "$__all"}
+      },
+      {
+        "name": "level",
+        "type": "custom",
+        "query": "DEBUG,INFO,WARN,ERROR",
+        "multi": true,
+        "includeAll": true,
+        "allValue": ".+",
+        "current": {"text": "All", "value": "$__all"}
+      },
+      {
+        "name": "correlationId",
+        "type": "textbox",
+        "label": "correlationId (regex)",
+        "query": ".*",
+        "current": {"text": ".*", "value": ".*"}
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Logs (outbox-api + outbox-relay)",
+      "description": "Use as variáveis no topo do dashboard para filtrar por serviço, nível ou correlationId. O correlationId é o único identificador que atravessa outbox-api e outbox-relay - o traceId do OpenTelemetry é por serviço (ver dashboard de Traces).",
+      "type": "logs",
+      "gridPos": {"h": 16, "w": 24, "x": 0, "y": 0},
+      "datasource": {"type": "loki", "uid": "loki"},
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "showCommonLabels": false,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": true,
+        "sortOrder": "Descending",
+        "dedupStrategy": "none",
+        "enableLogDetails": true
+      },
+      "targets": [{
+        "expr": "{service=~\"${service:regex}\"} | json | level=~\"${level:regex}\" | correlationId=~\"$correlationId\"",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 2,
+      "title": "Volume de logs por nível",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+      "datasource": {"type": "loki", "uid": "loki"},
+      "fieldConfig": {"defaults": {"unit": "short", "custom": {"fillOpacity": 20, "stacking": {"mode": "normal"}}}, "overrides": []},
+      "targets": [{
+        "expr": "sum by (level) (count_over_time({service=~\"${service:regex}\"} | json | level=~\"${level:regex}\"[1m]))",
+        "legendFormat": "{{level}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 3,
+      "title": "Volume de logs por serviço",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+      "datasource": {"type": "loki", "uid": "loki"},
+      "fieldConfig": {"defaults": {"unit": "short"}, "overrides": []},
+      "targets": [{
+        "expr": "sum by (service) (count_over_time({service=~\"${service:regex}\"}[1m]))",
+        "legendFormat": "{{service}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 4,
+      "title": "Logs de erro recentes",
+      "description": "Atalho equivalente a filtrar level=ERROR no painel principal.",
+      "type": "logs",
+      "gridPos": {"h": 10, "w": 24, "x": 0, "y": 24},
+      "datasource": {"type": "loki", "uid": "loki"},
+      "options": {
+        "showTime": true,
+        "showLabels": true,
+        "wrapLogMessage": true,
+        "prettifyLogMessage": true,
+        "sortOrder": "Descending",
+        "dedupStrategy": "none",
+        "enableLogDetails": true
+      },
+      "targets": [{
+        "expr": "{service=~\"${service:regex}\"} | json | level=\"ERROR\"",
+        "refId": "A"
+      }]
+    }
+  ]
+}

@@ -175,6 +175,26 @@ services:
     ports:
       - "127.0.0.1:9093:9093"
 
+  loki:
+    container_name: "loki"
+    image: "${LOKI_IMAGE:-grafana/loki:3.3.2}"
+    command: ["-config.file=/etc/loki/loki.yaml"]
+    volumes:
+      - "./observability/loki/loki.yaml:/etc/loki/loki.yaml:ro"
+      - "loki_data:/loki"
+    ports:
+      - "127.0.0.1:3100:3100"
+
+  promtail:
+    container_name: "promtail"
+    image: "${PROMTAIL_IMAGE:-grafana/promtail:3.3.2}"
+    command: ["-config.file=/etc/promtail/promtail.yaml"]
+    volumes:
+      - "./observability/promtail/promtail.yaml:/etc/promtail/promtail.yaml:ro"
+      - "/var/run/docker.sock:/var/run/docker.sock:ro"
+    depends_on:
+      - loki
+
   grafana:
     container_name: "grafana"
     image: "${GRAFANA_IMAGE:-grafana/grafana:latest}"
@@ -191,6 +211,7 @@ services:
       - tempo
       - jaeger
       - alertmanager
+      - loki
     ports:
       - "127.0.0.1:3000:3000"
 
@@ -200,3 +221,4 @@ volumes:
   prometheus_data:
   grafana_data:
   alertmanager_data:
+  loki_data:
