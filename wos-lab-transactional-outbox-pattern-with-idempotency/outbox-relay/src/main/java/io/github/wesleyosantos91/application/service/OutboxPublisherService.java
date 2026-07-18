@@ -63,7 +63,6 @@ public class OutboxPublisherService {
             MDC.put(MdcKeys.CORRELATION_ID, record.correlationId());
             MDC.put(MdcKeys.CAUSATION_ID, record.causationId());
             MDC.put(MdcKeys.TRACE_ID, record.traceId());
-            // spanId é sempre gerado aqui: identifica esta tentativa de publicação, não o evento inteiro
             MDC.put(MdcKeys.SPAN_ID, UUID.randomUUID().toString());
             MDC.put(MdcKeys.OUTBOX_EVENT_ID, record.id().toString());
 

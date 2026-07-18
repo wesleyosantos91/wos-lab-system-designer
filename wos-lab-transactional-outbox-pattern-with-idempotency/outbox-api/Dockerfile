@@ -1,8 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# Build a partir da raiz do reactor Maven: docker build -f outbox-api/Dockerfile -t outbox-api:local .
-# Detalhes em README.md.
 
-########## deps: resolve dependências externas antes de copiar o código ##########
 FROM maven:3.9-eclipse-temurin-25-alpine AS deps
 WORKDIR /build
 COPY pom.xml ./
@@ -12,7 +9,6 @@ COPY outbox-relay/pom.xml outbox-relay/pom.xml
 RUN --mount=type=cache,target=/root/.m2/repository \
     mvn -B -q -pl outbox-api -am dependency:go-offline
 
-########## build: compila e empacota o jar ##########
 FROM deps AS build
 COPY shared-contracts/src shared-contracts/src
 COPY outbox-api/src outbox-api/src
@@ -20,7 +16,6 @@ RUN --mount=type=cache,target=/root/.m2/repository \
     mvn -B -q -pl outbox-api -am -DskipTests package \
     && cp outbox-api/target/outbox-api-*-exec.jar /build/app.jar
 
-########## runtime: JRE mínimo, usuário não-root, flags do Java 25 ##########
 FROM eclipse-temurin:25-jre-alpine AS runtime
 RUN addgroup -S spring && adduser -S spring -G spring
 WORKDIR /app

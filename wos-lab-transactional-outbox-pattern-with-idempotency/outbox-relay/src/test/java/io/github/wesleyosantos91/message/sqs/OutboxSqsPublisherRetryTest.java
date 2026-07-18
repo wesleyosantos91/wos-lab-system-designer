@@ -27,7 +27,6 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
-// usa um contexto Spring real (proxy AOP); self-invocation não intercepta @Retryable
 @ExtendWith(MockitoExtension.class)
 class OutboxSqsPublisherRetryTest {
 

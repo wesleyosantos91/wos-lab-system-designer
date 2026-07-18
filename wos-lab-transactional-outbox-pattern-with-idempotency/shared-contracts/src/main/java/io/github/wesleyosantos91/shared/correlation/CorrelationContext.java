@@ -9,7 +9,6 @@ public record CorrelationContext(String correlationId, String causationId, Strin
         return new CorrelationContext(id, id, id);
     }
 
-    // reaproveita um correlationId existente (ex.: MDC da requisição HTTP); sem ele, cai para newRoot()
     public static CorrelationContext newRoot(String correlationId) {
         if (correlationId == null || correlationId.isBlank()) {
             return newRoot();

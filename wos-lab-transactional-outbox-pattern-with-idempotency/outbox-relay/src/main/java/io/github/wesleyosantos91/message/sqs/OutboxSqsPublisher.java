@@ -20,7 +20,6 @@ public class OutboxSqsPublisher {
         this.eventAssembler = eventAssembler;
     }
 
-    // retry só para SdkException (falha transitória); falhas de negócio propagam direto
     @Retryable(includes = SdkException.class, maxRetries = 3, delay = 200, multiplier = 2, jitter = 50, maxDelay = 2000)
     public void send(OutboxRecord record, String queueName) {
         OutboxEventEnvelope envelope = eventAssembler.toEnvelope(record);

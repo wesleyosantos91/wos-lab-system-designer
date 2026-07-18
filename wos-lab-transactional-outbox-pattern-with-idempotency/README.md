@@ -225,6 +225,11 @@ habilitado via `@EnableResilientMethods` — sem depender do Resilience4j:
   é bloquear (não rejeitar) o excedente — com virtual threads habilitadas,
   bloquear é barato, então funciona como um throttle de backpressure.
 
+`@Retryable`/`@ConcurrencyLimit` são implementados via proxy AOP (igual
+`@Transactional`): só funcionam em chamadas que passam pelo bean gerenciado
+pelo Spring, então uma chamada interna (self-invocation, `this.metodo(...)`
+dentro da própria classe) não é interceptada e ignora a anotação.
+
 ## Logs estruturados e correlação
 
 Ambos os serviços emitem logs em JSON (formato [ECS](https://www.elastic.co/guide/en/ecs/current/index.html),
@@ -289,6 +294,13 @@ sem toolchain de build — só o jar). A imagem final roda com:
 O `docker-compose.yaml` da raiz também sobe `outbox-api` e `outbox-relay` a
 partir desses Dockerfiles (`docker compose up -d --build`), já conectados ao
 Postgres e ao LocalStack do mesmo compose.
+
+A execução `spring-boot:repackage` de cada módulo usa um `classifier` (`exec`)
+dedicado no `pom.xml` raiz: sem ele, o repackage substitui o jar simples do
+módulo pelo fat jar do Spring Boot como artefato principal, e o Failsafe passa
+a resolver o classpath de `integration-test` através desse artefato
+reempacotado (`BOOT-INF/classes/...`), causando `NoClassDefFoundError` em
+todos os testes de integração.
 
 ## Testes
 

@@ -99,7 +99,6 @@
                                 <goal>repackage</goal>
                             </goals>
                             <configuration>
-                                <!-- classifier evita substituir o jar principal pelo fat jar (quebraria o classpath do Failsafe) -->
                                 <classifier>exec</classifier>
                             </configuration>
                         </execution>

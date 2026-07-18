@@ -26,7 +26,6 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
         String clientId = request.getHeader(CLIENT_ID_HEADER);
         try {
             MDC.put(MdcKeys.CORRELATION_ID, correlationId);
-            // spanId é sempre gerado aqui: identifica esta requisição específica, não a cadeia inteira
             MDC.put(MdcKeys.SPAN_ID, UUID.randomUUID().toString());
             if (clientId != null && !clientId.isBlank()) {
                 MDC.put(MdcKeys.CLIENT_ID, clientId);
