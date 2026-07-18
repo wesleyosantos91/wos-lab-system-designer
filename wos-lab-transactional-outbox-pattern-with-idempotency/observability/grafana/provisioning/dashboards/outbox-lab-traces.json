@@ -1,0 +1,115 @@
+{
+  "title": "Outbox Lab - Traces",
+  "uid": "outbox-lab-traces",
+  "schemaVersion": 39,
+  "version": 1,
+  "editable": true,
+  "timezone": "browser",
+  "tags": ["outbox-lab", "SRE", "traces"],
+  "time": {
+    "from": "now-30m",
+    "to": "now"
+  },
+  "refresh": "10s",
+  "panels": [
+    {
+      "id": 100,
+      "type": "row",
+      "title": "Traces recentes",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 0},
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 1,
+      "title": "Busca de traces (TraceQL)",
+      "description": "Lista de traces recentes de outbox-api e outbox-relay. Clique no traceID para abrir a timeline completa de spans (link interno para o próprio datasource Tempo).",
+      "type": "table",
+      "gridPos": {"h": 12, "w": 24, "x": 0, "y": 1},
+      "datasource": {"type": "tempo", "uid": "tempo"},
+      "targets": [{
+        "queryType": "traceql",
+        "query": "{}",
+        "limit": 40,
+        "refId": "A"
+      }],
+      "transformations": [
+        {
+          "id": "organize",
+          "options": {
+            "excludeByName": {"nested": true}
+          }
+        }
+      ]
+    },
+
+    {
+      "id": 101,
+      "type": "row",
+      "title": "RED metrics derivadas de spans (Tempo metrics-generator)",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 13},
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 10,
+      "title": "Taxa de chamadas por operação",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 14},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "ops"}, "overrides": []},
+      "targets": [{
+        "expr": "sum by (service, span_name) (rate(traces_spanmetrics_calls_total[1m]))",
+        "legendFormat": "{{service}} - {{span_name}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 11,
+      "title": "Taxa de erro por operação",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 14},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "percentunit", "max": 1, "min": 0}, "overrides": []},
+      "targets": [{
+        "expr": "sum by (service, span_name) (rate(traces_spanmetrics_calls_total{status_code=\"STATUS_CODE_ERROR\"}[5m])) / sum by (service, span_name) (rate(traces_spanmetrics_calls_total[5m]))",
+        "legendFormat": "{{service}} - {{span_name}}",
+        "refId": "A"
+      }]
+    },
+    {
+      "id": 12,
+      "title": "Duração por operação (p95)",
+      "type": "timeseries",
+      "gridPos": {"h": 8, "w": 24, "x": 0, "y": 22},
+      "datasource": {"type": "prometheus", "uid": "prometheus"},
+      "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+      "targets": [{
+        "expr": "histogram_quantile(0.95, sum by (le, service, span_name) (rate(traces_spanmetrics_latency_bucket[5m])))",
+        "legendFormat": "{{service}} - {{span_name}}",
+        "refId": "A"
+      }]
+    },
+
+    {
+      "id": 102,
+      "type": "row",
+      "title": "Service Graph",
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 30},
+      "collapsed": false,
+      "panels": []
+    },
+    {
+      "id": 20,
+      "title": "Grafo de serviços",
+      "description": "Derivado automaticamente dos spans pelo Tempo metrics-generator. outbox-api e outbox-relay não trocam chamadas traçadas entre si (comunicam-se via SQS/Postgres, não RPC instrumentado), então aparecem como nós de entrada independentes ('virtual_node'), não como uma cadeia conectada.",
+      "type": "nodeGraph",
+      "gridPos": {"h": 12, "w": 24, "x": 0, "y": 31},
+      "datasource": {"type": "tempo", "uid": "tempo"},
+      "targets": [{
+        "queryType": "serviceMap",
+        "refId": "A"
+      }]
+    }
+  ]
+}

@@ -156,6 +156,11 @@ services:
   prometheus:
     container_name: "prometheus"
     image: "${PROMETHEUS_IMAGE:-prom/prometheus:latest}"
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-remote-write-receiver
+      - --enable-feature=exemplar-storage
     volumes:
       - "./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"
       - "./observability/prometheus/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro"
