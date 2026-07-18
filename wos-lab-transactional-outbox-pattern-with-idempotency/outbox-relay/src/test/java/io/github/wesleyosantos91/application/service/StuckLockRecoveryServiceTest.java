@@ -39,7 +39,7 @@ class StuckLockRecoveryServiceTest {
     void setUp() {
         lenient().when(transactionManager.getTransaction(any())).thenReturn(transactionStatus);
         OutboxPublisherProperties properties = new OutboxPublisherProperties(
-                true, "payment-events", 20, Duration.ofSeconds(5), 5,
+                true, "payment-events", "payment-events-dlq", 20, Duration.ofSeconds(5), 5,
                 Duration.ofSeconds(30), Duration.ofMillis(1), Duration.ofSeconds(1), Duration.ofSeconds(30));
         service = new StuckLockRecoveryService(new TransactionTemplate(transactionManager), outboxRepository, properties);
     }

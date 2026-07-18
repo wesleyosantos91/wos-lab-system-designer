@@ -8,6 +8,8 @@ import io.github.wesleyosantos91.infrastructure.config.OutboxPublisherProperties
 import io.github.wesleyosantos91.infrastructure.metrics.OutboxMetrics;
 import io.github.wesleyosantos91.message.sqs.OutboxSqsPublisher;
 import io.github.wesleyosantos91.shared.correlation.MdcKeys;
+import io.micrometer.observation.Observation;
+import io.micrometer.observation.ObservationRegistry;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
@@ -17,7 +19,6 @@ import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.Instant;
 import java.util.List;
-import java.util.UUID;
 
 @Service
 public class OutboxPublisherService {
@@ -29,6 +30,7 @@ public class OutboxPublisherService {
     private final OutboxSqsPublisher sqsPublisher;
     private final OutboxPublisherProperties properties;
     private final OutboxMetrics outboxMetrics;
+    private final ObservationRegistry observationRegistry;
     private final String instanceId;
 
     public OutboxPublisherService(
@@ -36,12 +38,14 @@ public class OutboxPublisherService {
             OutboxRepository outboxRepository,
             OutboxSqsPublisher sqsPublisher,
             OutboxPublisherProperties properties,
-            OutboxMetrics outboxMetrics) {
+            OutboxMetrics outboxMetrics,
+            ObservationRegistry observationRegistry) {
         this.requiredTx = requiredTx;
         this.outboxRepository = outboxRepository;
         this.sqsPublisher = sqsPublisher;
         this.properties = properties;
         this.outboxMetrics = outboxMetrics;
+        this.observationRegistry = observationRegistry;
         this.instanceId = InstanceIdProvider.resolve();
     }
 
@@ -54,6 +58,10 @@ public class OutboxPublisherService {
     }
 
     public void publishBatch() {
+        Observation.createNotStarted("outbox.publish.batch", observationRegistry).observe(this::claimAndPublish);
+    }
+
+    private void claimAndPublish() {
         List<OutboxRecord> claimed = requiredTx.execute(status ->
                 outboxRepository.claimBatch(properties.batchSize(), properties.maxAttempts(), instanceId));
 
@@ -66,8 +74,7 @@ public class OutboxPublisherService {
         try {
             MDC.put(MdcKeys.CORRELATION_ID, record.correlationId());
             MDC.put(MdcKeys.CAUSATION_ID, record.causationId());
-            MDC.put(MdcKeys.TRACE_ID, record.traceId());
-            MDC.put(MdcKeys.SPAN_ID, UUID.randomUUID().toString());
+            MDC.put(MdcKeys.OUTBOX_TRACE_ID, record.traceId());
             MDC.put(MdcKeys.OUTBOX_EVENT_ID, record.id().toString());
 
             sqsPublisher.send(record, properties.queueName());
@@ -82,12 +89,26 @@ public class OutboxPublisherService {
             outboxMetrics.recordFailed();
             log.warn("Falha ao publicar evento de outbox eventType={} attempt={}: {}",
                     record.eventType(), record.attempts(), e.getMessage());
+            if (record.attempts() >= properties.maxAttempts()) {
+                sendToDeadLetter(record, e.getMessage());
+            }
         } finally {
             MDC.remove(MdcKeys.CORRELATION_ID);
             MDC.remove(MdcKeys.CAUSATION_ID);
-            MDC.remove(MdcKeys.TRACE_ID);
-            MDC.remove(MdcKeys.SPAN_ID);
+            MDC.remove(MdcKeys.OUTBOX_TRACE_ID);
             MDC.remove(MdcKeys.OUTBOX_EVENT_ID);
+        }
+    }
+
+    private void sendToDeadLetter(OutboxRecord record, String failureReason) {
+        try {
+            sqsPublisher.sendToDeadLetter(record, properties.deadLetterQueueName(), failureReason);
+            outboxMetrics.recordDeadLettered();
+            log.warn("Evento de outbox esgotou as tentativas e foi enviado para a DLQ eventType={} attempts={}",
+                    record.eventType(), record.attempts());
+        } catch (Exception dlqException) {
+            log.error("Falha ao enviar evento de outbox para a DLQ eventType={} attempts={}: {}",
+                    record.eventType(), record.attempts(), dlqException.getMessage());
         }
     }
 }

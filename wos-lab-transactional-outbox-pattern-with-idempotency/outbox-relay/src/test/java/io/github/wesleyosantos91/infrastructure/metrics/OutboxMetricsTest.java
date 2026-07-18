@@ -39,6 +39,16 @@ class OutboxMetricsTest {
     }
 
     @Test
+    void recordDeadLetteredIncrementsTheDeadLetterCounter() {
+        SimpleMeterRegistry registry = new SimpleMeterRegistry();
+        OutboxMetrics metrics = new OutboxMetrics(registry, mock(OutboxRepository.class));
+
+        metrics.recordDeadLettered();
+
+        assertThat(registry.get("outbox.dead_letter.total").counter().count()).isEqualTo(1.0);
+    }
+
+    @Test
     void lagGaugeReportsAgeOfTheOldestPendingOrFailedMessage() {
         SimpleMeterRegistry registry = new SimpleMeterRegistry();
         OutboxRepository outboxRepository = mock(OutboxRepository.class);

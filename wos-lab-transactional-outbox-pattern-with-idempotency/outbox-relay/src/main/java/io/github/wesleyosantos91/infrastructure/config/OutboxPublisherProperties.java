@@ -9,6 +9,7 @@ import java.time.Duration;
 public record OutboxPublisherProperties(
         @DefaultValue("true") boolean enabled,
         @DefaultValue("payment-events") String queueName,
+        @DefaultValue("payment-events-dlq") String deadLetterQueueName,
         @DefaultValue("20") int batchSize,
         @DefaultValue("5s") Duration fixedDelay,
         @DefaultValue("5") int maxAttempts,

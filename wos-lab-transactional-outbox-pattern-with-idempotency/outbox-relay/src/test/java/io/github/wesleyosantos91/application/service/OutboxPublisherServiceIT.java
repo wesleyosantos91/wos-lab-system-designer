@@ -54,6 +54,7 @@ class OutboxPublisherServiceIT {
 
     private static final Logger log = LoggerFactory.getLogger(OutboxPublisherServiceIT.class);
     private static final String QUEUE_NAME = "payment-events";
+    private static final String DEAD_LETTER_QUEUE_NAME = "payment-events-dlq";
     private static final JsonMapper JSON = JsonMapper.builder().build();
 
     @Container
@@ -73,6 +74,7 @@ class OutboxPublisherServiceIT {
 
     private static SqsClient sqsClient;
     private static String queueUrl;
+    private static String deadLetterQueueUrl;
 
     @DynamicPropertySource
     static void awsProperties(DynamicPropertyRegistry registry) {
@@ -93,6 +95,8 @@ class OutboxPublisherServiceIT {
         CreateQueueResponse response = sqsClient.createQueue(
                 CreateQueueRequest.builder().queueName(QUEUE_NAME).build());
         queueUrl = response.queueUrl();
+        deadLetterQueueUrl = sqsClient.createQueue(
+                CreateQueueRequest.builder().queueName(DEAD_LETTER_QUEUE_NAME).build()).queueUrl();
     }
 
     @AfterAll
@@ -243,6 +247,54 @@ class OutboxPublisherServiceIT {
         String lastError = jdbcTemplate.queryForObject(
                 "SELECT last_error FROM tb_message_outbox WHERE id = ?", String.class, outboxId);
         assertThat(lastError).isNotBlank();
+    }
+
+    @Test
+    void sendsPermanentlyFailedMessageToTheDeadLetterQueue() {
+        UUID outboxId = UUID.randomUUID();
+        UUID aggregateId = UUID.randomUUID();
+        Instant now = Instant.now();
+        jdbcTemplate.update("""
+                INSERT INTO tb_message_outbox
+                    (id, aggregate_type, aggregate_id, event_type, event_version, payload, headers,
+                     status, attempts, occurred_at, available_at, correlation_id, causation_id, trace_id)
+                VALUES (?, 'PAYMENT', ?, 'PAYMENT_CREATED', 1, CAST('"not-a-map"' AS JSONB), CAST('{}' AS JSONB),
+                        'PENDING', 4, ?, ?, 'corr-dlq', 'cause-dlq', 'trace-dlq')
+                """, outboxId, aggregateId, Timestamp.from(now), Timestamp.from(now));
+
+        await().atMost(Duration.ofSeconds(30)).pollInterval(Duration.ofMillis(500)).untilAsserted(() -> {
+            outboxPublisherService.publishBatch();
+            String status = jdbcTemplate.queryForObject(
+                    "SELECT status FROM tb_message_outbox WHERE id = ?", String.class, outboxId);
+            assertThat(status).isEqualTo("FAILED");
+        });
+
+        Message dlqMessage = awaitDeadLetterMessageForEvent(outboxId);
+        Map<String, Object> dlqPayload = readJson(dlqMessage.body());
+        assertThat(dlqPayload.get("eventId")).isEqualTo(outboxId.toString());
+        assertThat(dlqPayload.get("aggregateId")).isEqualTo(aggregateId.toString());
+        assertThat(dlqPayload.get("attempts")).isEqualTo(5);
+        assertThat(dlqPayload.get("correlationId")).isEqualTo("corr-dlq");
+        assertThat((String) dlqPayload.get("failureReason")).isNotBlank();
+        assertThat(dlqPayload.get("rawPayload")).isEqualTo("\"not-a-map\"");
+    }
+
+    private Message awaitDeadLetterMessageForEvent(UUID eventId) {
+        List<Message> found = new ArrayList<>();
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+            var response = sqsClient.receiveMessage(ReceiveMessageRequest.builder()
+                    .queueUrl(deadLetterQueueUrl)
+                    .maxNumberOfMessages(10)
+                    .waitTimeSeconds(2)
+                    .build());
+            found.clear();
+            response.messages().stream()
+                    .filter(message -> eventId.toString().equals(readJson(message.body()).get("eventId")))
+                    .findFirst()
+                    .ifPresent(found::add);
+            assertThat(found).isNotEmpty();
+        });
+        return found.get(0);
     }
 
     @Test

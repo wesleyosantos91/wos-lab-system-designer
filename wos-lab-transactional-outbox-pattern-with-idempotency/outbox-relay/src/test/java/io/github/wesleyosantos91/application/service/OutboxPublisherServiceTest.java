@@ -7,6 +7,7 @@ import io.github.wesleyosantos91.infrastructure.metrics.OutboxMetrics;
 import io.github.wesleyosantos91.message.sqs.OutboxSqsPublisher;
 import io.github.wesleyosantos91.shared.correlation.MdcKeys;
 import io.github.wesleyosantos91.shared.outbox.OutboxStatus;
+import io.micrometer.observation.ObservationRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -53,25 +54,27 @@ class OutboxPublisherServiceTest {
     @Mock
     private TransactionStatus transactionStatus;
 
+    private final ObservationRegistry observationRegistry = ObservationRegistry.create();
+
     private OutboxPublisherService service;
 
     @BeforeEach
     void setUp() {
         lenient().when(transactionManager.getTransaction(any())).thenReturn(transactionStatus);
         OutboxPublisherProperties properties = new OutboxPublisherProperties(
-                true, "payment-events", 20, Duration.ofSeconds(5), 5,
+                true, "payment-events", "payment-events-dlq", 20, Duration.ofSeconds(5), 5,
                 Duration.ofSeconds(30), Duration.ofMillis(1), Duration.ofSeconds(1), Duration.ofSeconds(30));
-        service = new OutboxPublisherService(
-                new TransactionTemplate(transactionManager), outboxRepository, sqsPublisher, properties, outboxMetrics);
+        service = new OutboxPublisherService(new TransactionTemplate(transactionManager), outboxRepository,
+                sqsPublisher, properties, outboxMetrics, observationRegistry);
     }
 
     @Test
     void doesNothingWhenPublisherIsDisabled() {
         OutboxPublisherProperties disabled = new OutboxPublisherProperties(
-                false, "payment-events", 20, Duration.ofSeconds(5), 5,
+                false, "payment-events", "payment-events-dlq", 20, Duration.ofSeconds(5), 5,
                 Duration.ofSeconds(30), Duration.ofMillis(1), Duration.ofSeconds(1), Duration.ofSeconds(30));
-        OutboxPublisherService disabledService = new OutboxPublisherService(
-                new TransactionTemplate(transactionManager), outboxRepository, sqsPublisher, disabled, outboxMetrics);
+        OutboxPublisherService disabledService = new OutboxPublisherService(new TransactionTemplate(transactionManager),
+                outboxRepository, sqsPublisher, disabled, outboxMetrics, observationRegistry);
 
         disabledService.publishDueMessages();
 
@@ -112,22 +115,47 @@ class OutboxPublisherServiceTest {
         verify(outboxRepository, never()).markPublished(any(), any());
         verify(outboxMetrics).recordFailed();
         verify(outboxMetrics, never()).recordPublished();
+        verify(sqsPublisher, never()).sendToDeadLetter(any(), any(), any());
+        verify(outboxMetrics, never()).recordDeadLettered();
     }
 
     @Test
-    void populatesMdcWithRecordCorrelationAndAFreshSpanIdDuringPublishAndClearsItAfterwards() {
+    void sendsToDeadLetterQueueWhenAttemptsExhaustMaxAttempts() {
+        OutboxRecord record = sampleRecord(5);
+        when(outboxRepository.claimBatch(anyInt(), anyInt(), anyString())).thenReturn(List.of(record));
+        doThrow(new RuntimeException("boom")).when(sqsPublisher).send(any(), anyString());
+
+        service.publishBatch();
+
+        verify(sqsPublisher).sendToDeadLetter(record, "payment-events-dlq", "boom");
+        verify(outboxMetrics).recordDeadLettered();
+    }
+
+    @Test
+    void swallowsFailureToSendToDeadLetterQueue() {
+        OutboxRecord record = sampleRecord(5);
+        when(outboxRepository.claimBatch(anyInt(), anyInt(), anyString())).thenReturn(List.of(record));
+        doThrow(new RuntimeException("boom")).when(sqsPublisher).send(any(), anyString());
+        doThrow(new RuntimeException("dlq unavailable")).when(sqsPublisher)
+                .sendToDeadLetter(any(), any(), any());
+
+        service.publishBatch();
+
+        verify(outboxRepository).markFailed(eq(record.id()), eq("boom"), any(Instant.class));
+    }
+
+    @Test
+    void populatesMdcWithRecordCorrelationDuringPublishAndClearsItAfterwards() {
         OutboxRecord record = sampleRecord();
         when(outboxRepository.claimBatch(anyInt(), anyInt(), anyString())).thenReturn(List.of(record));
         var observedCorrelationId = new String[1];
         var observedCausationId = new String[1];
         var observedTraceId = new String[1];
-        var observedSpanId = new String[1];
         var observedEventId = new String[1];
         doAnswer(invocation -> {
             observedCorrelationId[0] = MDC.get(MdcKeys.CORRELATION_ID);
             observedCausationId[0] = MDC.get(MdcKeys.CAUSATION_ID);
-            observedTraceId[0] = MDC.get(MdcKeys.TRACE_ID);
-            observedSpanId[0] = MDC.get(MdcKeys.SPAN_ID);
+            observedTraceId[0] = MDC.get(MdcKeys.OUTBOX_TRACE_ID);
             observedEventId[0] = MDC.get(MdcKeys.OUTBOX_EVENT_ID);
             return null;
         }).when(sqsPublisher).send(any(), anyString());
@@ -137,12 +165,10 @@ class OutboxPublisherServiceTest {
         assertThat(observedCorrelationId[0]).isEqualTo(record.correlationId());
         assertThat(observedCausationId[0]).isEqualTo(record.causationId());
         assertThat(observedTraceId[0]).isEqualTo(record.traceId());
-        assertThat(observedSpanId[0]).isNotBlank();
         assertThat(observedEventId[0]).isEqualTo(record.id().toString());
         assertThat(MDC.get(MdcKeys.CORRELATION_ID)).isNull();
         assertThat(MDC.get(MdcKeys.CAUSATION_ID)).isNull();
-        assertThat(MDC.get(MdcKeys.TRACE_ID)).isNull();
-        assertThat(MDC.get(MdcKeys.SPAN_ID)).isNull();
+        assertThat(MDC.get(MdcKeys.OUTBOX_TRACE_ID)).isNull();
         assertThat(MDC.get(MdcKeys.OUTBOX_EVENT_ID)).isNull();
     }
 
@@ -156,13 +182,16 @@ class OutboxPublisherServiceTest {
 
         assertThat(MDC.get(MdcKeys.CORRELATION_ID)).isNull();
         assertThat(MDC.get(MdcKeys.CAUSATION_ID)).isNull();
-        assertThat(MDC.get(MdcKeys.TRACE_ID)).isNull();
-        assertThat(MDC.get(MdcKeys.SPAN_ID)).isNull();
+        assertThat(MDC.get(MdcKeys.OUTBOX_TRACE_ID)).isNull();
         assertThat(MDC.get(MdcKeys.OUTBOX_EVENT_ID)).isNull();
     }
 
     private static OutboxRecord sampleRecord() {
+        return sampleRecord(0);
+    }
+
+    private static OutboxRecord sampleRecord(int attempts) {
         return new OutboxRecord(UUID.randomUUID(), "PAYMENT", UUID.randomUUID(), "PAYMENT_CREATED", 1,
-                "{}", "{}", OutboxStatus.PROCESSING, 0, Instant.now(), Instant.now(), "corr", "cause", "trace");
+                "{}", "{}", OutboxStatus.PROCESSING, attempts, Instant.now(), Instant.now(), "corr", "cause", "trace");
     }
 }

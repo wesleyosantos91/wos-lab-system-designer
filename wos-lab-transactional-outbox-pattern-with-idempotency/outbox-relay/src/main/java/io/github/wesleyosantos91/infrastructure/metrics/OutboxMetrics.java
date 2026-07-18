@@ -14,6 +14,7 @@ public class OutboxMetrics {
 
     private final Counter publishedCounter;
     private final Counter failedCounter;
+    private final Counter deadLetteredCounter;
 
     public OutboxMetrics(MeterRegistry registry, OutboxRepository outboxRepository) {
         this.publishedCounter = Counter.builder("outbox.publish.total")
@@ -21,6 +22,8 @@ public class OutboxMetrics {
                 .register(registry);
         this.failedCounter = Counter.builder("outbox.publish.total")
                 .tag("outcome", "failure")
+                .register(registry);
+        this.deadLetteredCounter = Counter.builder("outbox.dead_letter.total")
                 .register(registry);
         Gauge.builder("outbox.lag.seconds", outboxRepository, OutboxMetrics::lagSeconds)
                 .register(registry);
@@ -32,6 +35,10 @@ public class OutboxMetrics {
 
     public void recordFailed() {
         failedCounter.increment();
+    }
+
+    public void recordDeadLettered() {
+        deadLetteredCounter.increment();
     }
 
     private static double lagSeconds(OutboxRepository outboxRepository) {
