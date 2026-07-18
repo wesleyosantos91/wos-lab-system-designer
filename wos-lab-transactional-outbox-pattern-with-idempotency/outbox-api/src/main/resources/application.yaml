@@ -4,6 +4,9 @@ server:
 spring:
   application:
     name: outbox-api
+  threads:
+    virtual:
+      enabled: true
   datasource:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/payments}
     username: ${DB_USERNAME:payments}

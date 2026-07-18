@@ -1,0 +1,8 @@
+**/target/
+**/.idea/
+**/.mvn/wrapper/maven-wrapper.jar
+.git/
+.gitignore
+.env
+*.md
+localstack-data/
