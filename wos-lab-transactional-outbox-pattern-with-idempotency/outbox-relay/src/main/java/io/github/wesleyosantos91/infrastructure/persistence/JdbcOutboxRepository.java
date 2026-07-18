@@ -11,6 +11,7 @@ import org.springframework.stereotype.Repository;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 @Repository
@@ -101,5 +102,13 @@ public class JdbcOutboxRepository implements OutboxRepository {
                 SET status = 'PENDING', locked_at = NULL, locked_by = NULL
                 WHERE status = 'PROCESSING' AND locked_at < :lockedBefore
                 """, params);
+    }
+
+    @Override
+    public Optional<Instant> oldestPendingOrFailedOccurredAt() {
+        Timestamp oldest = jdbcTemplate.queryForObject("""
+                SELECT MIN(occurred_at) FROM tb_message_outbox WHERE status IN ('PENDING','FAILED')
+                """, new MapSqlParameterSource(), Timestamp.class);
+        return Optional.ofNullable(oldest).map(Timestamp::toInstant);
     }
 }

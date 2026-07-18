@@ -5,6 +5,7 @@ import io.github.wesleyosantos91.domain.model.OutboxRecord;
 import io.github.wesleyosantos91.domain.repository.OutboxRepository;
 import io.github.wesleyosantos91.infrastructure.config.InstanceIdProvider;
 import io.github.wesleyosantos91.infrastructure.config.OutboxPublisherProperties;
+import io.github.wesleyosantos91.infrastructure.metrics.OutboxMetrics;
 import io.github.wesleyosantos91.message.sqs.OutboxSqsPublisher;
 import io.github.wesleyosantos91.shared.correlation.MdcKeys;
 import org.slf4j.Logger;
@@ -27,17 +28,20 @@ public class OutboxPublisherService {
     private final OutboxRepository outboxRepository;
     private final OutboxSqsPublisher sqsPublisher;
     private final OutboxPublisherProperties properties;
+    private final OutboxMetrics outboxMetrics;
     private final String instanceId;
 
     public OutboxPublisherService(
             TransactionTemplate requiredTx,
             OutboxRepository outboxRepository,
             OutboxSqsPublisher sqsPublisher,
-            OutboxPublisherProperties properties) {
+            OutboxPublisherProperties properties,
+            OutboxMetrics outboxMetrics) {
         this.requiredTx = requiredTx;
         this.outboxRepository = outboxRepository;
         this.sqsPublisher = sqsPublisher;
         this.properties = properties;
+        this.outboxMetrics = outboxMetrics;
         this.instanceId = InstanceIdProvider.resolve();
     }
 
@@ -68,12 +72,14 @@ public class OutboxPublisherService {
 
             sqsPublisher.send(record, properties.queueName());
             requiredTx.executeWithoutResult(status -> outboxRepository.markPublished(record.id(), Instant.now()));
+            outboxMetrics.recordPublished();
             log.info("Evento de outbox publicado eventType={} attempt={}", record.eventType(), record.attempts());
         } catch (Exception e) {
             Instant nextAvailableAt = BackoffCalculator.nextAvailableAt(
                     record.attempts(), properties.backoffBase(), properties.backoffMax(), Instant.now());
             requiredTx.executeWithoutResult(status ->
                     outboxRepository.markFailed(record.id(), e.getMessage(), nextAvailableAt));
+            outboxMetrics.recordFailed();
             log.warn("Falha ao publicar evento de outbox eventType={} attempt={}: {}",
                     record.eventType(), record.attempts(), e.getMessage());
         } finally {

@@ -12,6 +12,7 @@ import io.github.wesleyosantos91.domain.repository.IdempotencyRepository;
 import io.github.wesleyosantos91.domain.repository.OutboxRepository;
 import io.github.wesleyosantos91.domain.repository.PaymentRepository;
 import io.github.wesleyosantos91.infrastructure.config.IdempotencyProperties;
+import io.github.wesleyosantos91.infrastructure.metrics.PaymentMetrics;
 import io.github.wesleyosantos91.shared.correlation.CorrelationContext;
 import io.github.wesleyosantos91.shared.correlation.MdcKeys;
 import io.github.wesleyosantos91.shared.event.AggregateType;
@@ -48,6 +49,7 @@ public class PaymentService {
     private final OutboxRepository outboxRepository;
     private final IdempotencyProperties properties;
     private final ObjectMapper objectMapper;
+    private final PaymentMetrics paymentMetrics;
 
     public PaymentService(
             @Qualifier("requiredTransactionTemplate") TransactionTemplate requiredTx,
@@ -56,7 +58,8 @@ public class PaymentService {
             PaymentRepository paymentRepository,
             OutboxRepository outboxRepository,
             IdempotencyProperties properties,
-            ObjectMapper objectMapper) {
+            ObjectMapper objectMapper,
+            PaymentMetrics paymentMetrics) {
         this.requiredTx = requiredTx;
         this.nestedTx = nestedTx;
         this.idempotencyRepository = idempotencyRepository;
@@ -64,6 +67,7 @@ public class PaymentService {
         this.outboxRepository = outboxRepository;
         this.properties = properties;
         this.objectMapper = objectMapper;
+        this.paymentMetrics = paymentMetrics;
     }
 
     @ConcurrencyLimit(limitString = "${application.outbox.payment.concurrency-limit:50}")
@@ -71,6 +75,7 @@ public class PaymentService {
         String requestHash = CanonicalJsonHasher.sha256Hex(canonicalPayload(command));
         try {
             IdempotencyOutcome.Fresh outcome = requiredTx.execute(status -> processFresh(command, requestHash));
+            paymentMetrics.recordFresh();
             log.info("Pagamento criado externalReference={} clientId={}",
                     command.externalReference(), command.clientId());
             return outcome;
@@ -119,10 +124,12 @@ public class PaymentService {
                 IdempotencyRecord winner = existing.get();
                 PaymentResult result = JsonCodec.readValue(objectMapper, winner.responseBody(), PaymentResult.class);
                 if (winner.requestHash().equals(requestHash)) {
+                    paymentMetrics.recordReplayed();
                     log.info("Resposta de pagamento replayed clientId={} idempotencyKey={}",
                             command.clientId(), command.idempotencyKey());
                     return new IdempotencyOutcome.Replayed(result, winner.httpStatus());
                 }
+                paymentMetrics.recordConflicted();
                 log.warn("Idempotency-Key reutilizada com payload divergente clientId={} idempotencyKey={}",
                         command.clientId(), command.idempotencyKey());
                 return new IdempotencyOutcome.Conflicted(command.clientId(), OPERATION, command.idempotencyKey());

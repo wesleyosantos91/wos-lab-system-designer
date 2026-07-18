@@ -3,6 +3,7 @@ package io.github.wesleyosantos91.application.service;
 import io.github.wesleyosantos91.domain.model.OutboxRecord;
 import io.github.wesleyosantos91.domain.repository.OutboxRepository;
 import io.github.wesleyosantos91.infrastructure.config.OutboxPublisherProperties;
+import io.github.wesleyosantos91.infrastructure.metrics.OutboxMetrics;
 import io.github.wesleyosantos91.message.sqs.OutboxSqsPublisher;
 import io.github.wesleyosantos91.shared.correlation.MdcKeys;
 import io.github.wesleyosantos91.shared.outbox.OutboxStatus;
@@ -44,6 +45,9 @@ class OutboxPublisherServiceTest {
     private OutboxSqsPublisher sqsPublisher;
 
     @Mock
+    private OutboxMetrics outboxMetrics;
+
+    @Mock
     private PlatformTransactionManager transactionManager;
 
     @Mock
@@ -56,18 +60,18 @@ class OutboxPublisherServiceTest {
         lenient().when(transactionManager.getTransaction(any())).thenReturn(transactionStatus);
         OutboxPublisherProperties properties = new OutboxPublisherProperties(
                 true, "payment-events", 20, Duration.ofSeconds(5), 5,
-                Duration.ofSeconds(30), Duration.ofMillis(1), Duration.ofSeconds(1));
+                Duration.ofSeconds(30), Duration.ofMillis(1), Duration.ofSeconds(1), Duration.ofSeconds(30));
         service = new OutboxPublisherService(
-                new TransactionTemplate(transactionManager), outboxRepository, sqsPublisher, properties);
+                new TransactionTemplate(transactionManager), outboxRepository, sqsPublisher, properties, outboxMetrics);
     }
 
     @Test
     void doesNothingWhenPublisherIsDisabled() {
         OutboxPublisherProperties disabled = new OutboxPublisherProperties(
                 false, "payment-events", 20, Duration.ofSeconds(5), 5,
-                Duration.ofSeconds(30), Duration.ofMillis(1), Duration.ofSeconds(1));
+                Duration.ofSeconds(30), Duration.ofMillis(1), Duration.ofSeconds(1), Duration.ofSeconds(30));
         OutboxPublisherService disabledService = new OutboxPublisherService(
-                new TransactionTemplate(transactionManager), outboxRepository, sqsPublisher, disabled);
+                new TransactionTemplate(transactionManager), outboxRepository, sqsPublisher, disabled, outboxMetrics);
 
         disabledService.publishDueMessages();
 
@@ -92,6 +96,8 @@ class OutboxPublisherServiceTest {
 
         verify(outboxRepository).markPublished(eq(record.id()), any(Instant.class));
         verify(outboxRepository, never()).markFailed(any(), any(), any());
+        verify(outboxMetrics).recordPublished();
+        verify(outboxMetrics, never()).recordFailed();
     }
 
     @Test
@@ -104,6 +110,8 @@ class OutboxPublisherServiceTest {
 
         verify(outboxRepository).markFailed(eq(record.id()), eq("boom"), any(Instant.class));
         verify(outboxRepository, never()).markPublished(any(), any());
+        verify(outboxMetrics).recordFailed();
+        verify(outboxMetrics, never()).recordPublished();
     }
 
     @Test

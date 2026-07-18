@@ -4,6 +4,7 @@ import io.github.wesleyosantos91.domain.model.OutboxRecord;
 
 import java.time.Instant;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 
 public interface OutboxRepository {
@@ -15,4 +16,6 @@ public interface OutboxRepository {
     void markFailed(UUID id, String lastError, Instant nextAvailableAt);
 
     int recoverStuckLocks(Instant lockedBefore);
+
+    Optional<Instant> oldestPendingOrFailedOccurredAt();
 }
