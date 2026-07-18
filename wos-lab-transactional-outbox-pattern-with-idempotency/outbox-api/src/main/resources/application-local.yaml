@@ -1,0 +1,10 @@
+server:
+  port: 8081
+
+spring:
+  application:
+    name: outbox-api
+  flyway:
+    locations:
+      - classpath:db/migration
+      - classpath:db/local

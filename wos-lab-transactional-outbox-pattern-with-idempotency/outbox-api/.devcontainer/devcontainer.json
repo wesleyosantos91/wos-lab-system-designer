@@ -1,0 +1,46 @@
+// Default Ubuntu-based DevContainer Template.
+// For more customization options, see https://containers.dev/implementors/json_reference
+{
+  name: "Default",
+  "image": "mcr.microsoft.com/devcontainers/base:ubuntu-22.04",
+
+  customizations : {
+    // Configure JetBrains IDE-specific properties
+    jetbrains : {
+      backend : "IntelliJ",
+      settings : {
+      },
+      plugins: [
+      ]
+    }
+  },
+  features: {
+    "ghcr.io/devcontainers/features/java:1": {
+      "version": "25",
+      "jdkDistro": "tem",
+      "installMaven": "true",
+      "mavenVersion": "latest",
+      "installGradle": "true",
+      "gradleVersion": "latest"
+    },
+    "ghcr.io/devcontainers/features/git" : {},
+    "ghcr.io/devcontainers/features/docker-in-docker:2": {
+      "version": "latest",
+      "moby": false
+    },
+    "ghcr.io/devcontainers/features/terraform:1": {
+      "version": "latest"
+    },
+    "ghcr.io/devcontainers/features/aws-cli:1": {
+      "version": "latest"
+    }
+  },
+  "forwardPorts": [
+    8081
+  ],
+  "portsAttributes": {
+    "8081": {
+      "label": "outbox-api"
+    }
+  }
+}
