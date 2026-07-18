@@ -110,6 +110,9 @@ io.github.wesleyosantos91/
 | `spring.datasource.hikari.minimum-idle` (`DB_POOL_MIN_IDLE`) | `5` | Conexões ociosas mínimas mantidas no pool. |
 | `logging.structured.format.console` | `ecs` (perfil padrão) / desabilitado (perfil `local`) | Formato JSON estruturado dos logs — ver [Observabilidade](#observabilidade). |
 | `management.endpoints.web.exposure.include` | `health,info,metrics` | Endpoints do Actuator expostos — ver [Observabilidade](#observabilidade). |
+| `TRACING_SAMPLING_PROBABILITY` | `1.0` | Fração de requisições amostradas para tracing. |
+| `OTLP_TRACING_ENDPOINT` | `http://localhost:4318/v1/traces` | Endpoint OTLP/HTTP para onde os traces são exportados (OTel Collector). |
+| `OTLP_METRICS_ENDPOINT` | `http://localhost:4318/v1/metrics` | Endpoint OTLP/HTTP para onde as métricas são exportadas (OTel Collector). |
 
 Os valores padrão já são compatíveis com a infraestrutura provisionada pelo
 [`docker-compose.yaml`](../docker-compose.yaml) da raiz do repositório.
@@ -117,16 +120,21 @@ Os valores padrão já são compatíveis com a infraestrutura provisionada pelo
 ## Observabilidade
 
 Todo request passa por `CorrelationIdFilter`, que propaga o `X-Correlation-Id`
-enviado pelo cliente (gerando um novo apenas se ausente), grava
-`correlationId`/`clientId` no MDC e gera um `spanId` novo por requisição —
-presentes em todo log emitido durante o processamento daquele request,
-inclusive dos beans de resiliência (`@ConcurrencyLimit`). O mesmo
-`correlationId` acompanha o evento de outbox gerado por aquele pagamento,
-permitindo rastrear o fluxo completo (API → outbox → `outbox-relay` → SQS) —
-detalhes no [README principal](../README.md#logs-estruturados-e-correlação).
+enviado pelo cliente (gerando um novo apenas se ausente) e grava
+`correlationId`/`clientId` no MDC — presentes em todo log emitido durante o
+processamento daquele request, inclusive dos beans de resiliência
+(`@ConcurrencyLimit`). O mesmo `correlationId` acompanha o evento de outbox
+gerado por aquele pagamento, permitindo rastrear o fluxo completo (API →
+outbox → `outbox-relay` → SQS) — detalhes no
+[README principal](../README.md#logs-estruturados-e-correlação).
+
+Cada requisição HTTP também vira um span de trace (Micrometer Tracing +
+OpenTelemetry, `traceId`/`spanId` no MDC), exportado via OTLP para o OTel
+Collector e visível em Jaeger/Tempo/Grafana — ver
+[Observabilidade](../README.md#observabilidade) no README principal.
 
 `PaymentMetrics` registra `payment.idempotency.outcome.total` (tags
-`outcome=fresh|replayed|conflicted`) em `/actuator/metrics`, e
+`outcome=fresh|replayed|conflicted`) em `/actuator/metrics` e no Prometheus, e
 `/actuator/health` é usado pelo healthcheck do `docker-compose.yaml` — ver
 [Métricas e operação](../README.md#métricas-e-operação) no README principal.
 

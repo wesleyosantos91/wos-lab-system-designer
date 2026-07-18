@@ -68,9 +68,19 @@ flowchart LR
     RELAY["outbox-relay\n(polling worker)"] -->|"SELECT ... FOR UPDATE SKIP LOCKED"| OUTBOX
     RELAY -->|"publica evento"| SQS["AWS SQS\n(LocalStack)"]
     RELAY -->|"marca PUBLISHED / FAILED"| OUTBOX
+    RELAY -->|"esgotou max-attempts"| DLQ["payment-events-dlq"]
 
     API -.->|"contratos de evento"| SHARED["shared-contracts"]
     RELAY -.->|"contratos de evento"| SHARED
+
+    API -.->|"traces/métricas OTLP"| OTEL["OTel Collector"]
+    RELAY -.->|"traces/métricas OTLP"| OTEL
+    OTEL -.-> JAEGER["Jaeger"]
+    OTEL -.-> TEMPO["Tempo"]
+    OTEL -.-> PROM["Prometheus"]
+    PROM -.-> GRAFANA["Grafana"]
+    JAEGER -.-> GRAFANA
+    TEMPO -.-> GRAFANA
 ```
 
 | Componente | Responsabilidade |
@@ -104,7 +114,7 @@ e um conjunto de dados de exemplo para o perfil `local` está em
 | Mapeamento | MapStruct 1.6.3 |
 | Mensageria | AWS SQS (via Spring Cloud AWS), emulado localmente com LocalStack |
 | Resiliência | Spring Framework Resilience (`@Retryable`, `@ConcurrencyLimit`) |
-| Observabilidade | Logs estruturados (JSON/ECS) com correlation-id/span-id propagados via MDC; métricas de negócio via Micrometer em `/actuator/metrics` |
+| Observabilidade | Logs estruturados (JSON/ECS) com correlation-id via MDC; tracing distribuído (Micrometer Tracing + OpenTelemetry, exportado via OTLP); métricas de negócio via Micrometer em `/actuator/metrics` e Prometheus; dashboards Grafana; traces em Jaeger/Tempo |
 | Testes | JUnit 5, Mockito, AssertJ, Testcontainers (PostgreSQL + LocalStack), Awaitility |
 | Qualidade | JaCoCo (cobertura ≥ 90%), PIT (mutation testing, ver [nota](#qualidade-e-cobertura)) |
 | Build | Maven multi-módulo (Maven Wrapper incluso) |
@@ -116,8 +126,9 @@ e um conjunto de dados de exemplo para o perfil `local` está em
 ```
 .
 ├── pom.xml                     # Aggregator Maven (BOM de Spring Boot/Spring Cloud AWS/MapStruct)
-├── docker-compose.yaml         # PostgreSQL + LocalStack (SQS) para desenvolvimento local
+├── docker-compose.yaml         # PostgreSQL, LocalStack, as duas aplicações e a stack de observabilidade
 ├── localstack/init/            # Script que provisiona as filas SQS (payment-events + DLQ)
+├── observability/               # Config da stack de observabilidade (OTel Collector, Tempo, Prometheus, Grafana)
 ├── .env.example                 # Template de variáveis de ambiente (copiar para .env)
 ├── shared-contracts/            # Contratos compartilhados (evento, enums, correlação)
 ├── outbox-api/                  # API produtora: grava pagamento + evento na mesma transação
@@ -150,9 +161,12 @@ ser commitado** — ele já está listado no `.gitignore`.
 docker compose up -d
 ```
 
-Isso inicia o PostgreSQL (porta `5432`) e o LocalStack com SQS (porta `4566`),
+Isso inicia o PostgreSQL (porta `5432`), o LocalStack com SQS (porta `4566`,
 já provisionando as filas `payment-events` e `payment-events-dlq` via
-[`localstack/init`](localstack/init).
+[`localstack/init`](localstack/init)) e a stack de observabilidade: OTel
+Collector, Jaeger (UI em `:16686`), Tempo (`:3200`), Prometheus (`:9090`) e
+Grafana (`:3000`, sem login — acesso anônimo Viewer habilitado). Veja a seção
+[Observabilidade](#observabilidade) para detalhes.
 
 ### 3. Compilar todos os módulos
 
@@ -246,13 +260,13 @@ enviado pelo cliente — propagando-o quando presente, criando um novo apenas
 quando ausente — grava no MDC e o devolve na resposta. O mesmo `correlationId`
 é propagado para o evento de outbox gerado por aquele request
 (`CorrelationContext.newRoot(correlationId)`), e o `outbox-relay` recoloca
-`correlationId`/`causationId`/`traceId`/`outboxEventId` no MDC durante a
+`correlationId`/`causationId`/`outboxTraceId`/`outboxEventId` no MDC durante a
 publicação de cada mensagem — então uma requisição pode ser rastreada de ponta
 a ponta (API → outbox → SQS) filtrando os logs de ambos os serviços pelo mesmo
-`correlationId`. Cada serviço também grava um `spanId` novo por unidade de
-trabalho (uma requisição HTTP no `outbox-api`, uma tentativa de publicação no
-`outbox-relay`) — mesmo `correlationId`, `spanId` diferente por hop, útil para
-isolar logs de uma chamada específica dentro de uma cadeia mais longa:
+`correlationId`. `traceId`/`spanId` também aparecem no MDC de cada log, mas
+esses vêm do Micrometer Tracing (ver [Observabilidade](#observabilidade)) —
+identificam o span do OpenTelemetry ativo no momento do log, não o
+`correlationId`/`outboxTraceId` de negócio:
 
 ```bash
 docker compose logs outbox-api outbox-relay --no-log-prefix \
@@ -319,6 +333,8 @@ registra métricas de negócio próprias:
 |---|---|---|
 | `outbox-api` | `payment.idempotency.outcome.total{outcome=fresh\|replayed\|conflicted}` | Contagem de pagamentos criados, respostas replayed e conflitos de idempotência. |
 | `outbox-relay` | `outbox.publish.total{outcome=success\|failure}` | Contagem de publicações bem-sucedidas e falhas no SQS. |
+| `outbox-relay` | `outbox.publish.batch` (timer) | Duração de cada ciclo de claim+publish do lote (via `Observation`, também vira um span de trace). |
+| `outbox-relay` | `outbox.dead_letter.total` | Contagem de eventos que esgotaram `max-attempts` e foram enviados para a DLQ. |
 | `outbox-relay` | `outbox.lag.seconds` | Idade (em segundos) do evento `PENDING`/`FAILED` mais antigo ainda não publicado — o principal indicador de saúde do outbox. |
 
 `outbox-relay` também roda um `StuckLockRecoveryService` agendado
@@ -334,6 +350,67 @@ JDBC bloqueantes podem "pinar" uma virtual thread à sua carrier thread
 subjacente — o pool de conexões continua sendo o limite real de paralelismo
 de acesso ao banco, independentemente de quantas virtual threads estejam
 em voo.
+
+## Dead Letter Queue (DLQ)
+
+Existem duas DLQs de propósitos diferentes coexistindo na mesma fila
+`payment-events-dlq` (provisionada em [`localstack/init`](localstack/init)):
+
+- **Redrive nativo do SQS** — configurado na `RedrivePolicy` da fila
+  `payment-events` (`maxReceiveCount=5`), cobre a falha de um **consumidor**
+  que recebe a mensagem da fila e falha repetidamente ao processá-la. Este
+  laboratório não tem um consumidor de `payment-events`, então esse caminho
+  nunca é exercitado hoje — fica pronto para quando um existir.
+- **Envio explícito da aplicação** — o cenário que este laboratório de fato
+  produz. Quando um evento de outbox esgota `application.outbox.publisher.max-attempts`
+  (padrão 5) sem nunca ter sido publicado com sucesso (ex.: payload JSONB
+  corrompido que nunca vai desserializar, fila de destino inexistente), o
+  `OutboxPublisherService` chama `OutboxSqsPublisher.sendToDeadLetter(...)`
+  diretamente — publicando na `payment-events-dlq` **sem** depender do
+  `SqsTemplate`/envelope de evento normal (que poderia falhar do mesmo jeito
+  que a publicação original), com um payload plano que preserva o diagnóstico:
+
+```json
+{
+  "eventId": "...", "aggregateType": "PAYMENT", "aggregateId": "...",
+  "eventType": "PAYMENT_CREATED", "eventVersion": 1, "attempts": 5,
+  "correlationId": "...", "causationId": "...", "traceId": "...",
+  "failureReason": "Falha ao desserializar payload da mensagem de outbox",
+  "rawPayload": "..."
+}
+```
+
+Se o próprio envio para a DLQ falhar (ex.: SQS indisponível), a falha é
+logada e **engolida** — o evento permanece `FAILED` na tabela de outbox
+(disponível para replay manual), em vez de derrubar o ciclo de publicação do
+lote inteiro. `outbox.dead_letter.total` conta quantos eventos passaram por
+esse caminho.
+
+## Observabilidade
+
+Tracing distribuído (Micrometer Tracing + bridge OpenTelemetry, via
+`spring-boot-starter-opentelemetry`) e métricas são exportados por OTLP
+(`http://otel-collector:4318`) para um **OpenTelemetry Collector**
+(`observability/otel-collector/config.yaml`), que faz fan-out para:
+
+| Destino | Uso | UI |
+|---|---|---|
+| **Jaeger** | Backend de tracing (ingestão OTLP nativa) | http://localhost:16686 |
+| **Tempo** | Backend de tracing alternativo (mesmo trace chega nos dois, para comparação) | via Grafana ou http://localhost:3200 |
+| **Prometheus** | Scrape do endpoint `:8889/metrics` exportado pelo collector (não faz scrape direto das aplicações) | http://localhost:9090 |
+| **Grafana** | Datasources de Prometheus/Tempo/Jaeger pré-provisionados, dashboard `Outbox Lab - Overview` já incluso | http://localhost:3000 (acesso anônimo Viewer) |
+
+Cada requisição HTTP em `outbox-api` e cada ciclo de `publishBatch()` no
+`outbox-relay` (instrumentado via `Observation.createNotStarted(...)`) vira um
+span exportado; a amostragem é 100% por padrão em desenvolvimento
+(`management.tracing.sampling.probability`).
+
+**Nota sobre o Spring Boot 4.1**: o caminho de propriedade do endpoint OTLP de
+tracing mudou em relação ao Boot 3.x — não é mais `management.otlp.tracing.endpoint`,
+e sim `management.opentelemetry.tracing.export.otlp.endpoint` (métricas
+continuam em `management.otlp.metrics.export.url`, sem o prefixo
+`opentelemetry`). As duas aplicações já usam o caminho correto; vale atenção
+se compararem com exemplos baseados em versões anteriores do Spring Boot.
 
 ## Testes
 
@@ -385,10 +462,12 @@ SQS via LocalStack). Progresso:
 - [x] Job de recuperação de locks presos (`locked_at`/`lock-timeout`) — mensagens de uma instância do relay que morreu em `PROCESSING` voltam para `PENDING`
 - [x] Teste de múltiplos publishers concorrentes (mesma tabela, chamadas simultâneas nunca publicam a mesma linha duas vezes)
 - [x] CI (GitHub Actions) rodando `mvn clean verify` a cada push/PR
+- [x] Tracing distribuído (Micrometer Tracing + OpenTelemetry) exportado via OTLP para Jaeger e Tempo através de um OTel Collector
+- [x] Métricas exportadas via OTLP para Prometheus, com dashboard Grafana pré-provisionado
+- [x] Dead Letter Queue de aplicação para eventos de outbox que esgotam `max-attempts`, com payload de diagnóstico próprio
 
 **Fase 2 (planejada)**:
 
-- [ ] Tracing distribuído (OpenTelemetry/Micrometer Tracing) — hoje a correlação entre serviços é por `correlation_id`/MDC, sem spans/exportação para um backend de tracing
 - [ ] Testes de falha do SQS (throttling, indisponibilidade do broker)
 - [ ] `scripts/test-local.sh`, ADRs e polimento final do README
 
