@@ -1,0 +1,31 @@
+package io.github.wesleyosantos91.message.sqs;
+
+import io.awspring.cloud.sqs.operations.SqsTemplate;
+import io.github.wesleyosantos91.application.service.OutboxEventAssembler;
+import io.github.wesleyosantos91.domain.model.OutboxRecord;
+import io.github.wesleyosantos91.shared.event.OutboxEventEnvelope;
+import io.github.wesleyosantos91.shared.event.OutboxMessageAttributeKeys;
+import org.springframework.stereotype.Component;
+
+@Component
+public class OutboxSqsPublisher {
+
+    private final SqsTemplate sqsTemplate;
+    private final OutboxEventAssembler eventAssembler;
+
+    public OutboxSqsPublisher(SqsTemplate sqsTemplate, OutboxEventAssembler eventAssembler) {
+        this.sqsTemplate = sqsTemplate;
+        this.eventAssembler = eventAssembler;
+    }
+
+    public void send(OutboxRecord record, String queueName) {
+        OutboxEventEnvelope envelope = eventAssembler.toEnvelope(record);
+        sqsTemplate.send(to -> to
+                .queue(queueName)
+                .payload(envelope)
+                .header(OutboxMessageAttributeKeys.EVENT_TYPE, record.eventType())
+                .header(OutboxMessageAttributeKeys.EVENT_VERSION, String.valueOf(record.eventVersion()))
+                .header(OutboxMessageAttributeKeys.CORRELATION_ID, record.correlationId())
+                .header(OutboxMessageAttributeKeys.CONTENT_TYPE, "application/json"));
+    }
+}
