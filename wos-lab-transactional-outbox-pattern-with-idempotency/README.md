@@ -78,11 +78,17 @@ flowchart LR
     OTEL -.-> JAEGER["Jaeger"]
     OTEL -.-> TEMPO["Tempo"]
     OTEL -.-> PROM["Prometheus"]
+    TEMPO -.->|"span/service-graph metrics"| PROM
     PROM -.->|"alerts"| AM["Alertmanager"]
     PROM -.-> GRAFANA["Grafana"]
     AM -.-> GRAFANA
     JAEGER -.-> GRAFANA
     TEMPO -.-> GRAFANA
+
+    API -.->|"logs (stdout JSON)"| PROMTAIL["Promtail"]
+    RELAY -.->|"logs (stdout JSON)"| PROMTAIL
+    PROMTAIL -.-> LOKI["Loki"]
+    LOKI -.-> GRAFANA
 ```
 
 | Componente | Responsabilidade |
@@ -116,7 +122,7 @@ e um conjunto de dados de exemplo para o perfil `local` está em
 | Mapeamento | MapStruct 1.6.3 |
 | Mensageria | AWS SQS (via Spring Cloud AWS), emulado localmente com LocalStack |
 | Resiliência | Spring Framework Resilience (`@Retryable`, `@ConcurrencyLimit`) |
-| Observabilidade | Logs estruturados (JSON/ECS) com correlation-id via MDC; tracing distribuído (Micrometer Tracing + OpenTelemetry, exportado via OTLP); métricas de negócio via Micrometer em `/actuator/metrics` e Prometheus; alertas via Alertmanager; dashboard Grafana; traces em Jaeger/Tempo |
+| Observabilidade | Logs estruturados (JSON/ECS) agregados no Loki (via Promtail); tracing distribuído (Micrometer Tracing + OpenTelemetry, exportado via OTLP) em Jaeger/Tempo, com RED metrics e service graph derivados via Tempo metrics-generator; métricas de negócio via Micrometer em `/actuator/metrics` e Prometheus; alertas via Alertmanager; 3 dashboards Grafana (Overview/Logs/Traces) com correlação cruzada logs↔traces↔métricas |
 | Testes | JUnit 5, Mockito, AssertJ, Testcontainers (PostgreSQL + LocalStack), Awaitility |
 | Qualidade | JaCoCo (cobertura ≥ 90%), PIT (mutation testing, ver [nota](#qualidade-e-cobertura)) |
 | Build | Maven multi-módulo (Maven Wrapper incluso) |
@@ -130,7 +136,7 @@ e um conjunto de dados de exemplo para o perfil `local` está em
 ├── pom.xml                     # Aggregator Maven (BOM de Spring Boot/Spring Cloud AWS/MapStruct)
 ├── docker-compose.yaml         # PostgreSQL, LocalStack, as duas aplicações e a stack de observabilidade
 ├── localstack/init/            # Script que provisiona as filas SQS (payment-events + DLQ)
-├── observability/               # Config da stack de observabilidade (OTel Collector, Tempo, Prometheus, Alertmanager, Grafana)
+├── observability/               # Config da stack de observabilidade (OTel Collector, Tempo, Prometheus, Alertmanager, Loki, Promtail, Grafana)
 ├── .env.example                 # Template de variáveis de ambiente (copiar para .env)
 ├── shared-contracts/            # Contratos compartilhados (evento, enums, correlação)
 ├── outbox-api/                  # API produtora: grava pagamento + evento na mesma transação
@@ -167,9 +173,11 @@ Isso inicia o PostgreSQL (porta `5432`), o LocalStack com SQS (porta `4566`,
 já provisionando as filas `payment-events` e `payment-events-dlq` via
 [`localstack/init`](localstack/init)) e a stack de observabilidade: OTel
 Collector, Jaeger (UI em `:16686`), Tempo (`:3200`), Prometheus (`:9090`),
-Alertmanager (`:9093`) e Grafana (`:3000`, sem login — acesso anônimo Viewer
-habilitado, já com o dashboard `Outbox Lab - Overview` e os alertas ativos
-visíveis assim que as duas aplicações começarem a gerar tráfego). Veja a seção
+Alertmanager (`:9093`), Loki (`:3100`) + Promtail (coletando logs só dos
+containers deste projeto) e Grafana (`:3000`, sem login — acesso anônimo
+Viewer habilitado, já com os dashboards `Outbox Lab - Overview`/`- Logs`/
+`- Traces` e os alertas ativos visíveis assim que as duas aplicações
+começarem a gerar tráfego). Veja a seção
 [Observabilidade](#observabilidade) para detalhes.
 
 ### 3. Compilar todos os módulos
@@ -403,7 +411,8 @@ Tracing distribuído (Micrometer Tracing + bridge OpenTelemetry, via
 | **Tempo** | Backend de tracing alternativo (mesmo trace chega nos dois, para comparação) | via Grafana ou http://localhost:3200 |
 | **Prometheus** | Scrape do endpoint `:8889/metrics` exportado pelo collector (não faz scrape direto das aplicações) — também avalia as regras de alerta em [`alert-rules.yml`](observability/prometheus/alert-rules.yml) | http://localhost:9090 |
 | **Alertmanager** | Recebe os alertas disparados pelo Prometheus, agrupa e roteia por severidade | http://localhost:9093 |
-| **Grafana** | Datasources de Prometheus/Tempo/Jaeger/Alertmanager pré-provisionados, dashboard `Outbox Lab - Overview` já incluso | http://localhost:3000 (acesso anônimo Viewer) |
+| **Loki** | Armazena os logs coletados pelo Promtail (ver [Logs](#logs-loki)) | via Grafana ou http://localhost:3100 |
+| **Grafana** | Datasources de Prometheus/Tempo/Jaeger/Loki/Alertmanager pré-provisionados, com 3 dashboards prontos (`Outbox Lab - Overview`, `- Logs`, `- Traces`) | http://localhost:3000 (acesso anônimo Viewer) |
 
 Cada requisição HTTP em `outbox-api` e cada ciclo de `publishBatch()` no
 `outbox-relay` (instrumentado via `Observation.createNotStarted(...)`) vira um
@@ -464,6 +473,80 @@ métrica padrão `up` não diferencia `outbox-api` de `outbox-relay` — a
 detecção de indisponibilidade de cada serviço é feita pelo `healthcheck` do
 `docker-compose.yaml` (`/actuator/health`), não por uma regra do Prometheus.
 
+### Logs (Loki)
+
+O **Promtail** (`observability/promtail/promtail.yaml`) descobre os
+containers do próprio projeto via Docker service discovery, **filtrado pela
+label `com.docker.compose.project`** — sem esse filtro, ele leria os logs de
+*qualquer* container rodando no mesmo Docker daemon, inclusive de outros
+projetos não relacionados na mesma máquina. Ele extrai o campo `log.level` do
+JSON (ECS) de cada linha como label `level` (baixa cardinalidade: `DEBUG`
+/`INFO`/`WARN`/`ERROR`), junto com o `service` do compose — mas **não**
+indexa `correlationId`/`traceId` como labels (alta cardinalidade explodiria o
+índice do Loki); esses campos continuam disponíveis no corpo JSON da linha,
+filtráveis em tempo de consulta via LogQL `| json`.
+
+O dashboard `Outbox Lab - Logs` tem três variáveis no topo — `service`,
+`level` e `correlationId` (regex) — que alimentam a query principal:
+
+```logql
+{service=~"${service:regex}"} | json | level=~"${level:regex}" | correlationId=~"$correlationId"
+```
+
+Esse é o sucessor do antigo fluxo `docker compose logs | jq` documentado em
+[Logs estruturados e correlação](#logs-estruturados-e-correlação): em vez de
+grepar o stdout localmente, o mesmo filtro por `correlationId` acontece no
+Grafana, com histórico e sem precisar dos containers rodando naquele momento
+exato. O comando `jq` continua funcionando como alternativa rápida via CLI.
+
+### Traces e Service Graph
+
+O dashboard `Outbox Lab - Traces` tem três seções:
+
+- **Busca de traces (TraceQL)** — tabela dos traces recentes de ambos os
+  serviços (query `{}`, editável para qualquer filtro TraceQL), com link
+  direto para a timeline completa de spans de cada trace.
+- **RED metrics derivadas de spans** — Tempo roda um **metrics-generator**
+  (`processors: [service-graphs, span-metrics]` em `observability/tempo/tempo.yaml`)
+  que converte spans em métricas Prometheus (`traces_spanmetrics_calls_total`,
+  `traces_spanmetrics_latency_bucket`, `traces_service_graph_request_total`)
+  via `remote_write` — o Prometheus precisa do flag `--web.enable-remote-write-receiver`
+  para aceitar essa escrita (já configurado no `docker-compose.yaml`). Isso dá
+  taxa de chamadas, taxa de erro e latência p95 **por operação, derivadas
+  automaticamente dos spans**, sem precisar instrumentar métricas de negócio
+  equivalentes à mão.
+- **Service Graph** — grafo de serviços (painel `nodeGraph`), também derivado
+  do metrics-generator. **Limitação importante**: `outbox-api` e
+  `outbox-relay` não trocam chamadas traçadas entre si — comunicam-se via SQS
+  e via a tabela de outbox no Postgres, nenhum dos dois instrumentado como
+  chamada RPC — então o grafo mostra os dois como pontos de entrada
+  independentes (`user → outbox-api`, `user → outbox-relay`), não como uma
+  cadeia conectada ponta a ponta.
+
+### Correlação entre logs, traces e métricas
+
+As datasources vêm pré-ligadas para navegação cruzada dentro do Grafana:
+
+- **Tempo → Loki**: abrir um trace e clicar em "Logs for this span" busca no
+  Loki por `{service=~".+"} | json | traceId=\`<traceId do span>\`` (configurado
+  via `tracesToLogsV2` em `datasources.yaml`).
+- **Loki → Tempo**: qualquer linha de log com um campo `"traceId":"..."` no
+  corpo JSON vira um link clicável ("TraceID") que abre aquele trace no Tempo
+  (`derivedFields`).
+- **Prometheus → Tempo (exemplars)**: o Prometheus roda com
+  `--enable-feature=exemplar-storage` e o datasource está configurado para
+  linkar exemplars com label `trace_id` ao Tempo. Na prática, se o pipeline
+  OTLP→collector→Prometheus não propagar exemplars de ponta a ponta, essa
+  ligação simplesmente não aparece nos gráficos — é uma tentativa de
+  correlação "best effort", não uma garantia testada exaustivamente.
+
+Vale notar que `traceId`/`spanId` (OpenTelemetry, por serviço, por span) e
+`correlationId` (de negócio, atravessa `outbox-api` → `outbox-relay`) são
+conceitos diferentes — ver [Logs estruturados e correlação](#logs-estruturados-e-correlação).
+O link Tempo→Loki navega dentro de UM trace (um hop); para seguir uma
+requisição de ponta a ponta pelos dois serviços, o filtro por `correlationId`
+no dashboard de Logs é o caminho certo.
+
 ## Testes
 
 Cada módulo combina testes unitários (JUnit 5 + Mockito, executados pelo
@@ -517,6 +600,9 @@ SQS via LocalStack). Progresso:
 - [x] Tracing distribuído (Micrometer Tracing + OpenTelemetry) exportado via OTLP para Jaeger e Tempo através de um OTel Collector
 - [x] Métricas exportadas via OTLP para Prometheus, com histogramas reais (p50/p95/p99) e dashboard Grafana profissional (alertas, SLIs, golden signals, infraestrutura)
 - [x] Alertmanager com regras de alerta cobrindo lag do outbox, falhas de publicação, DLQ, conflitos de idempotência, erros/latência HTTP e saturação do pool de conexões
+- [x] Agregação de logs (Loki + Promtail, escopado aos containers do projeto) com dashboard dedicado (filtros por serviço/nível/correlationId)
+- [x] Dashboard de traces com busca TraceQL, RED metrics e service graph derivados automaticamente via Tempo metrics-generator
+- [x] Correlação cruzada entre logs, traces e métricas (Tempo↔Loki via traceId, exemplars Prometheus↔Tempo best-effort)
 - [x] Dead Letter Queue de aplicação para eventos de outbox que esgotam `max-attempts`, com payload de diagnóstico próprio
 
 **Fase 2 (planejada)**:
