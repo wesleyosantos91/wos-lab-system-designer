@@ -13,11 +13,15 @@ import io.github.wesleyosantos91.domain.repository.OutboxRepository;
 import io.github.wesleyosantos91.domain.repository.PaymentRepository;
 import io.github.wesleyosantos91.infrastructure.config.IdempotencyProperties;
 import io.github.wesleyosantos91.shared.correlation.CorrelationContext;
+import io.github.wesleyosantos91.shared.correlation.MdcKeys;
 import io.github.wesleyosantos91.shared.event.AggregateType;
 import io.github.wesleyosantos91.shared.event.PaymentEventType;
 import io.github.wesleyosantos91.core.util.CanonicalJsonHasher;
 import io.github.wesleyosantos91.core.util.JsonCodec;
 import io.github.wesleyosantos91.core.util.Sleep;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.resilience.annotation.ConcurrencyLimit;
@@ -34,6 +38,7 @@ import java.util.UUID;
 @Service
 public class PaymentService {
 
+    private static final Logger log = LoggerFactory.getLogger(PaymentService.class);
     private static final String OPERATION = "CREATE_PAYMENT";
 
     private final TransactionTemplate requiredTx;
@@ -61,13 +66,17 @@ public class PaymentService {
         this.objectMapper = objectMapper;
     }
 
-    // limita escrita concorrente por instância; excedente bloqueia (não rejeita)
     @ConcurrencyLimit(limitString = "${application.outbox.payment.concurrency-limit:50}")
     public IdempotencyOutcome createPayment(CreatePaymentCommand command) {
         String requestHash = CanonicalJsonHasher.sha256Hex(canonicalPayload(command));
         try {
-            return requiredTx.execute(status -> processFresh(command, requestHash));
+            IdempotencyOutcome.Fresh outcome = requiredTx.execute(status -> processFresh(command, requestHash));
+            log.info("Pagamento criado externalReference={} clientId={}",
+                    command.externalReference(), command.clientId());
+            return outcome;
         } catch (IdempotencyInsertConflictException conflict) {
+            log.debug("Idempotency-Key já em uso, resolvendo conflito clientId={} idempotencyKey={}",
+                    command.clientId(), command.idempotencyKey());
             return resolveConflict(command, requestHash);
         }
     }
@@ -110,11 +119,17 @@ public class PaymentService {
                 IdempotencyRecord winner = existing.get();
                 PaymentResult result = JsonCodec.readValue(objectMapper, winner.responseBody(), PaymentResult.class);
                 if (winner.requestHash().equals(requestHash)) {
+                    log.info("Resposta de pagamento replayed clientId={} idempotencyKey={}",
+                            command.clientId(), command.idempotencyKey());
                     return new IdempotencyOutcome.Replayed(result, winner.httpStatus());
                 }
+                log.warn("Idempotency-Key reutilizada com payload divergente clientId={} idempotencyKey={}",
+                        command.clientId(), command.idempotencyKey());
                 return new IdempotencyOutcome.Conflicted(command.clientId(), OPERATION, command.idempotencyKey());
             }
             if (Instant.now().isAfter(deadline)) {
+                log.warn("Timeout aguardando resolução de idempotência clientId={} idempotencyKey={}",
+                        command.clientId(), command.idempotencyKey());
                 throw new IdempotencyPendingTimeoutException(command.clientId(), OPERATION, command.idempotencyKey());
             }
             Sleep.quietly(properties.conflictPollInterval());
@@ -122,7 +137,7 @@ public class PaymentService {
     }
 
     private OutboxMessage buildOutboxMessage(Payment payment, Instant now) {
-        CorrelationContext correlation = CorrelationContext.newRoot();
+        CorrelationContext correlation = CorrelationContext.newRoot(MDC.get(MdcKeys.CORRELATION_ID));
         String payloadJson = JsonCodec.writeValueAsString(objectMapper, Map.of(
                 "paymentId", payment.id().toString(),
                 "externalReference", payment.externalReference(),
