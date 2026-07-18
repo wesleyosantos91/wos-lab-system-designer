@@ -1,0 +1,352 @@
+# Transactional Outbox Pattern with Idempotency
+
+[![License](https://img.shields.io/badge/license-Apache%202.0-blue.svg)](../LICENSE)
+[![Java](https://img.shields.io/badge/Java-25-orange.svg)](https://openjdk.org/projects/jdk/25/)
+[![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.0-brightgreen.svg)](https://spring.io/projects/spring-boot)
+[![PostgreSQL](https://img.shields.io/badge/PostgreSQL-18-336791.svg)](https://www.postgresql.org/)
+[![Coverage](https://img.shields.io/badge/coverage-%E2%89%A590%25-brightgreen.svg)](#qualidade-e-cobertura)
+[![Status](https://img.shields.io/badge/status-fase%201%20conclu%C3%ADda-brightgreen.svg)](#status-do-projeto)
+
+Laboratório prático que implementa o padrão **Transactional Outbox** combinado com
+**chaves de idempotência**, aplicado a um domínio de pagamentos. O objetivo é
+demonstrar, com código executável, como garantir consistência entre uma escrita
+transacional em banco de dados e a publicação confiável de eventos em um broker de
+mensageria — sem incorrer no problema clássico de *dual write* em sistemas
+distribuídos.
+
+Este repositório faz parte da série **[wos-lab](https://github.com/wesleyosantos91)**,
+um hub de laboratórios de arquitetura de software, System Design e Design Patterns
+focado em resolver desafios reais de sistemas distribuídos e cloud-native:
+mensageria assíncrona, consistência eventual, tolerância a falhas e boas práticas
+de engenharia para microsserviços robustos.
+
+## Problema
+
+Em arquiteturas de microsserviços, uma operação de negócio frequentemente precisa
+(1) persistir uma mudança de estado no banco de dados **e** (2) notificar outros
+serviços através de um evento. Se essas duas escritas ocorrem em sistemas
+diferentes (banco de dados e broker) sem coordenação, é possível persistir o
+estado e falhar ao publicar o evento — ou vice-versa — quebrando a consistência
+entre os serviços.
+
+Some a isso o fato de que clientes (mobile, web, integrações B2B) frequentemente
+reenviam requisições após timeouts de rede, e o mesmo pagamento pode ser
+processado mais de uma vez se a API não for idempotente.
+
+## Solução
+
+- **Transactional Outbox**: a escrita do estado de negócio (`tb_payments`) e o
+  registro do evento a ser publicado (`tb_message_outbox`) ocorrem na **mesma
+  transação local do banco de dados**, garantindo atomicidade. Um processo
+  separado (*relay*) faz o polling da tabela de outbox e publica os eventos de
+  forma assíncrona e confiável no broker.
+- **Idempotency Key**: cada requisição de criação de pagamento é associada a uma
+  chave de idempotência (`tb_idempotency`). O insert é tentado diretamente
+  (nunca `SELECT` antes do `INSERT`) dentro de uma transação aninhada
+  (`SAVEPOINT`); um conflito de unique constraint é a própria detecção de
+  concorrência, resolvida por um poll limitado que decide entre devolver a
+  resposta original (replay), sinalizar `409 Conflict` (payload divergente) ou
+  `503 Service Unavailable` (requisição concorrente ainda em processamento).
+
+## Arquitetura
+
+```mermaid
+flowchart LR
+    Client["Cliente (mobile / web / B2B)"] -->|"POST /v1/payments\nIdempotency-Key"| API["outbox-api"]
+
+    subgraph DB["PostgreSQL"]
+        IDEMP[("tb_idempotency")]
+        PAY[("tb_payments")]
+        OUTBOX[("tb_message_outbox")]
+    end
+
+    API -->|"transação local"| IDEMP
+    API -->|"transação local"| PAY
+    API -->|"transação local"| OUTBOX
+
+    RELAY["outbox-relay\n(polling worker)"] -->|"SELECT ... FOR UPDATE SKIP LOCKED"| OUTBOX
+    RELAY -->|"publica evento"| SQS["AWS SQS\n(LocalStack)"]
+    RELAY -->|"marca PUBLISHED / FAILED"| OUTBOX
+
+    API -.->|"contratos de evento"| SHARED["shared-contracts"]
+    RELAY -.->|"contratos de evento"| SHARED
+```
+
+| Componente | Responsabilidade |
+|---|---|
+| [`outbox-api`](outbox-api) | API REST que recebe requisições de pagamento, resolve idempotência e grava estado + evento na mesma transação. |
+| [`outbox-relay`](outbox-relay) | Worker que faz polling da tabela de outbox, publica os eventos pendentes no SQS com retry/backoff e atualiza o status de entrega. |
+| [`shared-contracts`](shared-contracts) | Módulo Java puro com os contratos compartilhados entre os dois serviços (envelope de evento, enums, metadados de correlação) — sem repositories nem regra de negócio. |
+| PostgreSQL | Fonte única de verdade para o estado de negócio e para os eventos a serem publicados. |
+| LocalStack (SQS) | Emula o AWS SQS localmente para desenvolvimento e testes de integração. |
+
+## Modelo de dados
+
+| Tabela | Papel |
+|---|---|
+| `tb_idempotency` | Registra cada requisição por `(client_id, operation, idempotency_key)`, com o hash do payload, status (`PROCESSING`/`COMPLETED`/`FAILED`) e a resposta original — permitindo respostas idempotentes em reenvios. |
+| `tb_payments` | Estado do pagamento (`PENDING`/`PROCESSING`/`COMPLETED`/`FAILED`/`CANCELLED`), vinculado 1:1 a um registro de idempotência, com `version` para controle de concorrência otimista. |
+| `tb_message_outbox` | Fila transacional de eventos de domínio (`aggregate_type`, `event_type`, `payload`), com controle de lock (`locked_at`/`locked_by`) para polling concorrente seguro e rastreabilidade (`correlation_id`/`causation_id`/`trace_id`). |
+
+As migrations (Flyway) estão em
+[`outbox-api/src/main/resources/db/migration`](outbox-api/src/main/resources/db/migration),
+e um conjunto de dados de exemplo para o perfil `local` está em
+[`db/local`](outbox-api/src/main/resources/db/local).
+
+## Stack tecnológica
+
+| Categoria | Tecnologia |
+|---|---|
+| Linguagem | Java 25 (virtual threads habilitadas, `-XX:+UseCompactObjectHeaders`) |
+| Framework | Spring Boot 4.1.0 (Web MVC, JDBC, Validation, Actuator, Scheduling, Resilience) |
+| Persistência | PostgreSQL 18 + Flyway, `NamedParameterJdbcTemplate` com SQL explícito (sem JPA/Spring Data) |
+| Mapeamento | MapStruct 1.6.3 |
+| Mensageria | AWS SQS (via Spring Cloud AWS), emulado localmente com LocalStack |
+| Resiliência | Spring Framework Resilience (`@Retryable`, `@ConcurrencyLimit`) |
+| Observabilidade | Logs estruturados (JSON/ECS) com correlation-id/span-id propagados via MDC |
+| Testes | JUnit 5, Mockito, AssertJ, Testcontainers (PostgreSQL + LocalStack), Awaitility |
+| Qualidade | JaCoCo (cobertura ≥ 90%), PIT (mutation testing, ver [nota](#qualidade-e-cobertura)) |
+| Build | Maven multi-módulo (Maven Wrapper incluso) |
+| Orquestração local | Docker Compose (Postgres, LocalStack e as duas aplicações, via Dockerfile multi-stage) |
+
+## Estrutura do repositório
+
+```
+.
+├── pom.xml                     # Aggregator Maven (BOM de Spring Boot/Spring Cloud AWS/MapStruct)
+├── docker-compose.yaml         # PostgreSQL + LocalStack (SQS) para desenvolvimento local
+├── localstack/init/            # Script que provisiona as filas SQS (payment-events + DLQ)
+├── .env.example                 # Template de variáveis de ambiente (copiar para .env)
+├── shared-contracts/            # Contratos compartilhados (evento, enums, correlação)
+├── outbox-api/                  # API produtora: grava pagamento + evento na mesma transação
+│   └── Dockerfile               # Build multi-stage (Maven → JRE 25 Alpine)
+└── outbox-relay/                 # Worker consumidor: publica eventos pendentes no SQS
+    └── Dockerfile                # Build multi-stage (Maven → JRE 25 Alpine)
+```
+
+## Como executar
+
+### Pré-requisitos
+
+- Java 25+
+- Docker e Docker Compose
+- Conta [LocalStack](https://app.localstack.cloud/) (para obter um `LOCALSTACK_AUTH_TOKEN`, necessário para o plano Pro usado pelo `docker-compose.yaml`; para testes automatizados os módulos usam a imagem *community*, sem necessidade de token)
+
+### 1. Configurar variáveis de ambiente
+
+```bash
+cp .env.example .env
+```
+
+Edite o `.env` e informe seu `LOCALSTACK_AUTH_TOKEN`. As demais variáveis já vêm
+com valores padrão adequados para desenvolvimento local. **O `.env` nunca deve
+ser commitado** — ele já está listado no `.gitignore`.
+
+### 2. Subir a infraestrutura local
+
+```bash
+docker compose up -d
+```
+
+Isso inicia o PostgreSQL (porta `5432`) e o LocalStack com SQS (porta `4566`),
+já provisionando as filas `payment-events` e `payment-events-dlq` via
+[`localstack/init`](localstack/init).
+
+### 3. Compilar todos os módulos
+
+```bash
+./mvnw clean install
+```
+
+### 4. Executar as aplicações
+
+Via Maven, para desenvolvimento local (perfil `local`, logs texto legível):
+
+```bash
+# outbox-api (porta 8081)
+cd outbox-api
+../mvnw spring-boot:run -Dspring-boot.run.profiles=local
+
+# outbox-relay (porta 8082), em outro terminal
+cd outbox-relay
+../mvnw spring-boot:run
+```
+
+Ou via Docker, usando os [Dockerfiles multi-stage](#containers-docker) de cada
+serviço (perfil padrão, logs JSON/ECS) — sobe tudo de uma vez, incluindo
+Postgres e LocalStack:
+
+```bash
+docker compose up -d --build
+```
+
+Consulte o README de cada módulo para variáveis de ambiente específicas.
+
+### 5. Testar manualmente
+
+```bash
+curl -X POST http://localhost:8081/v1/payments \
+  -H "Content-Type: application/json" \
+  -H "Idempotency-Key: minha-chave-001" \
+  -H "X-Client-Id: client-manual" \
+  -d '{
+    "externalReference": "PAY-0001",
+    "payerAccountId": "ACC-1001",
+    "payeeAccountId": "ACC-2001",
+    "amount": 150.75,
+    "currency": "BRL",
+    "description": "Pagamento de teste"
+  }'
+```
+
+Repetir a mesma requisição (mesma `Idempotency-Key` e mesmo corpo) retorna a
+resposta original sem duplicar nada; mudar o corpo mantendo a mesma chave
+retorna `409 Conflict`. Em poucos segundos o `outbox-relay` publica o evento
+correspondente na fila `payment-events`.
+
+## Resiliência
+
+Os dois serviços usam o módulo nativo de resiliência do Spring Framework 7
+([`org.springframework.resilience`](https://docs.spring.io/spring-framework/reference/core/resilience.html)),
+habilitado via `@EnableResilientMethods` — sem depender do Resilience4j:
+
+- **`outbox-relay`** — `OutboxSqsPublisher.send(...)` é anotado com `@Retryable`
+  restrito a `SdkException` (falhas transitórias do cliente/serviço SQS —
+  timeout, throttling, blip de rede): até 3 tentativas, backoff exponencial de
+  200ms com multiplicador 2 e jitter de 50ms. Falhas de negócio (ex.: payload
+  que não monta o envelope do evento) não são `SdkException` e propagam na
+  primeira tentativa — quem trata falha persistente é o próprio backoff do
+  outbox, via `OutboxPublisherService` (marca `FAILED` e recalcula
+  `available_at`).
+- **`outbox-api`** — `PaymentService.createPayment(...)` é anotado com
+  `@ConcurrencyLimit(limitString = "${application.outbox.payment.concurrency-limit:50}")`,
+  limitando a escrita concorrente de pagamentos por instância para não esgotar
+  o pool de conexões do datasource sob pico de tráfego. O comportamento padrão
+  é bloquear (não rejeitar) o excedente — com virtual threads habilitadas,
+  bloquear é barato, então funciona como um throttle de backpressure.
+
+## Logs estruturados e correlação
+
+Ambos os serviços emitem logs em JSON (formato [ECS](https://www.elastic.co/guide/en/ecs/current/index.html),
+via o suporte nativo de *structured logging* do Spring Boot) no perfil padrão,
+e voltam a um formato texto legível (`%X{correlationId}` no console) no perfil
+`local`. Configuração em `application.yaml`/`application-local.yaml` de cada
+módulo, propriedade `logging.structured.format.console`.
+
+Todo request HTTP em `outbox-api` passa por `CorrelationIdFilter`
+(`web/api/filter`), que lê (ou gera, se ausente) o header `X-Correlation-Id`
+enviado pelo cliente — propagando-o quando presente, criando um novo apenas
+quando ausente — grava no MDC e o devolve na resposta. O mesmo `correlationId`
+é propagado para o evento de outbox gerado por aquele request
+(`CorrelationContext.newRoot(correlationId)`), e o `outbox-relay` recoloca
+`correlationId`/`causationId`/`traceId`/`outboxEventId` no MDC durante a
+publicação de cada mensagem — então uma requisição pode ser rastreada de ponta
+a ponta (API → outbox → SQS) filtrando os logs de ambos os serviços pelo mesmo
+`correlationId`. Cada serviço também grava um `spanId` novo por unidade de
+trabalho (uma requisição HTTP no `outbox-api`, uma tentativa de publicação no
+`outbox-relay`) — mesmo `correlationId`, `spanId` diferente por hop, útil para
+isolar logs de uma chamada específica dentro de uma cadeia mais longa:
+
+```bash
+docker compose logs outbox-api outbox-relay --no-log-prefix \
+  | jq -c 'select(.correlationId == "<id>")'
+```
+
+## Virtual Threads
+
+`spring.threads.virtual.enabled=true` está ativo em ambos os serviços
+(Tomcat do `outbox-api` e o executor de `@Scheduled` do `outbox-relay` passam
+a rodar em virtual threads do Java 25). É esse ganho de concorrência barata
+que torna o `@ConcurrencyLimit` do `outbox-api` necessário — sem um limite de
+pool fixo de threads, o throttle de escrita concorrente precisa ser explícito.
+
+## Containers (Docker)
+
+Cada aplicação tem um `Dockerfile` multi-stage próprio (`outbox-api/Dockerfile`,
+`outbox-relay/Dockerfile`), buildado a partir da raiz do reactor Maven (o
+contexto de build precisa ser a raiz do lab, pois os módulos dependem de
+`shared-contracts`):
+
+```bash
+docker build -f outbox-api/Dockerfile -t outbox-api:local .
+docker build -f outbox-relay/Dockerfile -t outbox-relay:local .
+```
+
+Estágios: `deps` (resolve dependências externas via `mvn dependency:go-offline`,
+cacheável enquanto os `pom.xml` não mudam) → `build` (compila e empacota o jar
+executável) → `runtime` (`eclipse-temurin:25-jre-alpine`, usuário não-root,
+sem toolchain de build — só o jar). A imagem final roda com:
+
+- `-XX:+UseCompactObjectHeaders` — [JEP 519](https://openjdk.org/jeps/519),
+  estável desde o Java 25: reduz o cabeçalho de cada objeto de 12 para 8 bytes,
+  diminuindo o footprint de heap sob a alta taxa de alocação concorrente que
+  virtual threads permitem.
+- `-XX:MaxRAMPercentage=75.0` — respeita o limite de memória do container
+  (cgroups) em vez de um `-Xmx` fixo.
+- `-XX:+ExitOnOutOfMemoryError` — falha rápido e deixa o orquestrador
+  reiniciar o container em vez de continuar em estado degradado.
+
+O `docker-compose.yaml` da raiz também sobe `outbox-api` e `outbox-relay` a
+partir desses Dockerfiles (`docker compose up -d --build`), já conectados ao
+Postgres e ao LocalStack do mesmo compose.
+
+## Testes
+
+Cada módulo combina testes unitários (JUnit 5 + Mockito, executados pelo
+Surefire na fase `test`) com testes de integração (`*IT`, executados pelo
+Failsafe nas fases `integration-test`/`verify`) que sobem containers reais via
+Testcontainers — Postgres em todos os módulos, e LocalStack (imagem
+*community*) no `outbox-relay` para validar a publicação real no SQS:
+
+```bash
+./mvnw clean verify
+```
+
+## Qualidade e cobertura
+
+- **JaCoCo** — cobertura de linha combinando testes unitários e de integração
+  (via `merge` dos `.exec` de Surefire/Failsafe), com gate de **90% mínimo**
+  aplicado em `mvn verify` em todos os módulos (`Application.java` e mappers
+  gerados pelo MapStruct são excluídos da contagem). Cobertura de linha atual:
+  `shared-contracts` 100%, `outbox-api` 100%, `outbox-relay` 100%.
+- **PIT (mutation testing)** — configurado com `mutationThreshold=90` em todos
+  os módulos, mas **não** vinculado ao ciclo de vida padrão do Maven (roda sob
+  demanda via `mvn org.pitest:pitest-maven:mutationCoverage`). No momento, a
+  versão mais recente do PIT (1.19.1) ainda não lê bytecode Java 25
+  (`Unsupported class file major version 69`) — a configuração fica pronta
+  para quando o PIT publicar suporte à versão.
+
+## Status do projeto
+
+**Fase 1 concluída** — API, publisher, contratos compartilhados e suíte de
+testes implementados e verificados end-to-end (incluindo publicação real no
+SQS via LocalStack). Progresso:
+
+- [x] Modelagem do schema (idempotência, pagamentos, outbox) via Flyway
+- [x] Infraestrutura local (Docker Compose: PostgreSQL + LocalStack/SQS, filas provisionadas)
+- [x] Reestruturação multi-módulo Maven + módulo `shared-contracts`
+- [x] `outbox-api`: idempotência à prova de concorrência (savepoint + poll de conflito), REST, mapeamento via MapStruct, RFC 9457
+- [x] `outbox-relay`: worker de polling, publicação no SQS, retry com backoff exponencial + jitter
+- [x] Suíte de testes (unitários + integração, Testcontainers Postgres/LocalStack)
+- [x] JaCoCo com gate de cobertura ≥ 90%; PIT configurado (aguardando suporte a Java 25)
+- [x] Verificação manual end-to-end (API → outbox → relay → SQS)
+- [x] Resiliência nativa do Spring Framework (`@Retryable` no publisher SQS, `@ConcurrencyLimit` na criação de pagamentos)
+- [x] Logs estruturados (JSON/ECS) com correlation-id/span-id propagados via MDC entre `outbox-api` e `outbox-relay`
+- [x] Virtual threads do Java 25 habilitadas em ambos os serviços
+- [x] Dockerfiles multi-stage (Java 25, `UseCompactObjectHeaders`) e `docker-compose` buildando as duas aplicações
+
+**Fase 2 (planejada)**:
+
+- [ ] Tracing distribuído (OpenTelemetry/Micrometer Tracing) — hoje a correlação entre serviços é por `correlation_id`/MDC, sem spans/exportação para um backend de tracing
+- [ ] Catálogo completo de métricas (lag do outbox, taxa de conflito de idempotência)
+- [ ] Job de recuperação de locks presos (`locked_at`/`lock-timeout`)
+- [ ] Testes de falha do SQS e múltiplos publishers concorrentes
+- [ ] `scripts/test-local.sh`, ADRs e polimento final do README
+
+## Licença
+
+Distribuído sob a licença Apache 2.0. Veja [LICENSE](../LICENSE) para mais detalhes.
+
+## Autor
+
+**Wesley Santos** — [github.com/wesleyosantos91](https://github.com/wesleyosantos91)
