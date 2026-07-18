@@ -12,8 +12,7 @@ class MdcKeysTest {
     void exposesExpectedMdcKeyConstants() {
         assertThat(MdcKeys.CORRELATION_ID).isEqualTo("correlationId");
         assertThat(MdcKeys.CAUSATION_ID).isEqualTo("causationId");
-        assertThat(MdcKeys.TRACE_ID).isEqualTo("traceId");
-        assertThat(MdcKeys.SPAN_ID).isEqualTo("spanId");
+        assertThat(MdcKeys.OUTBOX_TRACE_ID).isEqualTo("outboxTraceId");
         assertThat(MdcKeys.CLIENT_ID).isEqualTo("clientId");
         assertThat(MdcKeys.OUTBOX_EVENT_ID).isEqualTo("outboxEventId");
     }

@@ -26,7 +26,6 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
         String clientId = request.getHeader(CLIENT_ID_HEADER);
         try {
             MDC.put(MdcKeys.CORRELATION_ID, correlationId);
-            MDC.put(MdcKeys.SPAN_ID, UUID.randomUUID().toString());
             if (clientId != null && !clientId.isBlank()) {
                 MDC.put(MdcKeys.CLIENT_ID, clientId);
             }
@@ -34,7 +33,6 @@ public class CorrelationIdFilter extends OncePerRequestFilter {
             filterChain.doFilter(request, response);
         } finally {
             MDC.remove(MdcKeys.CORRELATION_ID);
-            MDC.remove(MdcKeys.SPAN_ID);
             MDC.remove(MdcKeys.CLIENT_ID);
         }
     }

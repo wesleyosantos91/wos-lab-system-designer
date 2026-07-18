@@ -67,35 +67,6 @@ class CorrelationIdFilterTest {
     }
 
     @Test
-    void generatesAFreshSpanIdPerRequestAndClearsItAfterwards() throws Exception {
-        MockHttpServletRequest firstRequest = new MockHttpServletRequest("POST", "/v1/payments");
-        MockHttpServletResponse firstResponse = new MockHttpServletResponse();
-        FilterChain firstChain = mock(FilterChain.class);
-        var firstSpanId = new String[1];
-        doAnswer(invocation -> {
-            firstSpanId[0] = MDC.get(MdcKeys.SPAN_ID);
-            return null;
-        }).when(firstChain).doFilter(any(), any());
-
-        MockHttpServletRequest secondRequest = new MockHttpServletRequest("POST", "/v1/payments");
-        MockHttpServletResponse secondResponse = new MockHttpServletResponse();
-        FilterChain secondChain = mock(FilterChain.class);
-        var secondSpanId = new String[1];
-        doAnswer(invocation -> {
-            secondSpanId[0] = MDC.get(MdcKeys.SPAN_ID);
-            return null;
-        }).when(secondChain).doFilter(any(), any());
-
-        filter.doFilter(firstRequest, firstResponse, firstChain);
-        filter.doFilter(secondRequest, secondResponse, secondChain);
-
-        assertThat(firstSpanId[0]).isNotBlank();
-        assertThat(secondSpanId[0]).isNotBlank();
-        assertThat(firstSpanId[0]).isNotEqualTo(secondSpanId[0]);
-        assertThat(MDC.get(MdcKeys.SPAN_ID)).isNull();
-    }
-
-    @Test
     void ignoresBlankClientIdHeader() throws Exception {
         MockHttpServletRequest request = new MockHttpServletRequest("POST", "/v1/payments");
         request.addHeader(CorrelationIdFilter.CLIENT_ID_HEADER, "   ");
@@ -119,7 +90,6 @@ class CorrelationIdFilterTest {
         assertThatThrownBy(() -> filter.doFilter(request, response, chain)).isInstanceOf(IOException.class);
 
         assertThat(MDC.get(MdcKeys.CORRELATION_ID)).isNull();
-        assertThat(MDC.get(MdcKeys.SPAN_ID)).isNull();
         assertThat(MDC.get(MdcKeys.CLIENT_ID)).isNull();
     }
 
