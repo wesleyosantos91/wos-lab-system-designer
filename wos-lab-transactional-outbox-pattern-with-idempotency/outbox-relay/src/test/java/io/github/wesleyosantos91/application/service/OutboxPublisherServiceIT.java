@@ -2,6 +2,7 @@ package io.github.wesleyosantos91.application.service;
 
 import io.github.wesleyosantos91.DotEnv;
 import io.github.wesleyosantos91.TestcontainersConfiguration;
+import io.github.wesleyosantos91.domain.repository.OutboxRepository;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -23,6 +24,7 @@ import software.amazon.awssdk.regions.Region;
 import software.amazon.awssdk.services.sqs.SqsClient;
 import software.amazon.awssdk.services.sqs.model.CreateQueueRequest;
 import software.amazon.awssdk.services.sqs.model.CreateQueueResponse;
+import software.amazon.awssdk.services.sqs.model.DeleteMessageRequest;
 import software.amazon.awssdk.services.sqs.model.Message;
 import software.amazon.awssdk.services.sqs.model.ReceiveMessageRequest;
 import tools.jackson.databind.json.JsonMapper;
@@ -36,6 +38,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.Optional;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.awaitility.Awaitility.await;
@@ -95,6 +102,12 @@ class OutboxPublisherServiceIT {
 
     @Autowired
     private OutboxPublisherService outboxPublisherService;
+
+    @Autowired
+    private StuckLockRecoveryService stuckLockRecoveryService;
+
+    @Autowired
+    private OutboxRepository outboxRepository;
 
     @Autowired
     private JdbcTemplate jdbcTemplate;
@@ -230,6 +243,133 @@ class OutboxPublisherServiceIT {
         String lastError = jdbcTemplate.queryForObject(
                 "SELECT last_error FROM tb_message_outbox WHERE id = ?", String.class, outboxId);
         assertThat(lastError).isNotBlank();
+    }
+
+    @Test
+    void recoversAndRepublishesAMessageStuckInProcessingPastTheLockTimeout() {
+        UUID outboxId = UUID.randomUUID();
+        UUID aggregateId = UUID.randomUUID();
+        Instant now = Instant.now();
+        Instant staleLockedAt = now.minus(Duration.ofMinutes(5));
+        Map<String, Object> payload = Map.of(
+                "paymentId", UUID.randomUUID().toString(),
+                "externalReference", "PAY-STUCK-" + UUID.randomUUID(),
+                "payerAccountId", "ACC-1001",
+                "payeeAccountId", "ACC-2001",
+                "amount", new BigDecimal("42.00"),
+                "currency", "BRL",
+                "status", "PENDING");
+        jdbcTemplate.update("""
+                INSERT INTO tb_message_outbox
+                    (id, aggregate_type, aggregate_id, event_type, event_version, payload, headers,
+                     status, attempts, occurred_at, available_at, locked_at, locked_by,
+                     correlation_id, causation_id, trace_id)
+                VALUES (?, 'PAYMENT', ?, 'PAYMENT_CREATED', 1, CAST(? AS JSONB), CAST('{}' AS JSONB),
+                        'PROCESSING', 1, ?, ?, ?, 'crashed-instance', 'corr-stuck', 'cause-stuck', 'trace-stuck')
+                """, outboxId, aggregateId, writeJson(payload),
+                Timestamp.from(now), Timestamp.from(now), Timestamp.from(staleLockedAt));
+
+        stuckLockRecoveryService.recoverStuckLocks();
+
+        String statusAfterRecovery = jdbcTemplate.queryForObject(
+                "SELECT status FROM tb_message_outbox WHERE id = ?", String.class, outboxId);
+        assertThat(statusAfterRecovery).isEqualTo("PENDING");
+
+        awaitPublished(outboxId);
+    }
+
+    @Test
+    void twoConcurrentPublisherCallsNeverPublishTheSameOutboxRowTwice() throws Exception {
+        int rowCount = 20;
+        List<UUID> outboxIds = new ArrayList<>();
+        for (int i = 0; i < rowCount; i++) {
+            UUID outboxId = UUID.randomUUID();
+            outboxIds.add(outboxId);
+            insertOutboxRow(outboxId, UUID.randomUUID(), "PAYMENT_CREATED",
+                    Map.of("paymentId", UUID.randomUUID().toString()), Map.of(),
+                    UUID.randomUUID().toString(), UUID.randomUUID().toString(), Instant.now());
+        }
+
+        int threadCount = 2;
+        CountDownLatch readyLatch = new CountDownLatch(threadCount);
+        CountDownLatch startLatch = new CountDownLatch(1);
+        ExecutorService executor = Executors.newFixedThreadPool(threadCount);
+        List<Future<?>> futures = new ArrayList<>();
+        for (int i = 0; i < threadCount; i++) {
+            futures.add(executor.submit(() -> {
+                readyLatch.countDown();
+                try {
+                    startLatch.await();
+                } catch (InterruptedException e) {
+                    Thread.currentThread().interrupt();
+                    return;
+                }
+                for (int attempt = 0; attempt < 30; attempt++) {
+                    outboxPublisherService.publishBatch();
+                }
+            }));
+        }
+        readyLatch.await();
+        startLatch.countDown();
+        for (Future<?> future : futures) {
+            future.get(60, TimeUnit.SECONDS);
+        }
+        executor.shutdown();
+
+        await().atMost(Duration.ofSeconds(30)).untilAsserted(() -> {
+            Integer publishedCount = jdbcTemplate.queryForObject(
+                    "SELECT count(*) FROM tb_message_outbox WHERE id = ANY(?) AND status = 'PUBLISHED'",
+                    Integer.class, (Object) outboxIds.toArray(new UUID[0]));
+            assertThat(publishedCount).isEqualTo(rowCount);
+        });
+
+        List<String> receivedEventIds = drainMatchingSqsMessages(outboxIds);
+        assertThat(receivedEventIds).hasSize(rowCount).doesNotHaveDuplicates();
+    }
+
+    private List<String> drainMatchingSqsMessages(List<UUID> outboxIds) {
+        List<String> matchingIds = outboxIds.stream().map(UUID::toString).toList();
+        List<String> received = new ArrayList<>();
+        int consecutiveEmptyPolls = 0;
+        while (consecutiveEmptyPolls < 3) {
+            var response = sqsClient.receiveMessage(ReceiveMessageRequest.builder()
+                    .queueUrl(queueUrl)
+                    .maxNumberOfMessages(10)
+                    .waitTimeSeconds(2)
+                    .build());
+            if (response.messages().isEmpty()) {
+                consecutiveEmptyPolls++;
+                continue;
+            }
+            consecutiveEmptyPolls = 0;
+            for (Message message : response.messages()) {
+                Map<String, Object> envelope = readJson(message.body());
+                String eventId = (String) envelope.get("eventId");
+                if (matchingIds.contains(eventId)) {
+                    received.add(eventId);
+                }
+                sqsClient.deleteMessage(DeleteMessageRequest.builder()
+                        .queueUrl(queueUrl)
+                        .receiptHandle(message.receiptHandle())
+                        .build());
+            }
+        }
+        return received;
+    }
+
+    @Test
+    void oldestPendingOrFailedOccurredAtReflectsARealPendingRow() {
+        UUID outboxId = UUID.randomUUID();
+        UUID aggregateId = UUID.randomUUID();
+        Instant occurredAt = Instant.now().minus(Duration.ofMinutes(10));
+        insertOutboxRow(outboxId, aggregateId, "PAYMENT_CREATED",
+                Map.of("paymentId", UUID.randomUUID().toString()), Map.of(),
+                UUID.randomUUID().toString(), UUID.randomUUID().toString(), occurredAt);
+
+        Optional<Instant> oldest = outboxRepository.oldestPendingOrFailedOccurredAt();
+
+        assertThat(oldest).isPresent();
+        assertThat(oldest.get()).isBeforeOrEqualTo(occurredAt.plusSeconds(1));
     }
 
     private void insertOutboxRow(
