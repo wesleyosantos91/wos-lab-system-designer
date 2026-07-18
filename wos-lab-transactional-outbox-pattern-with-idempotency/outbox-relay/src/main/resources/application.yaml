@@ -11,6 +11,9 @@ spring:
     url: ${DB_URL:jdbc:postgresql://localhost:5432/payments}
     username: ${DB_USERNAME:payments}
     password: ${DB_PASSWORD:payments}
+    hikari:
+      maximum-pool-size: ${DB_POOL_MAX_SIZE:10}
+      minimum-idle: ${DB_POOL_MIN_IDLE:2}
   cloud:
     aws:
       region:
@@ -20,6 +23,15 @@ spring:
         secret-key: ${AWS_SECRET_ACCESS_KEY:test}
       sqs:
         endpoint: ${AWS_SQS_ENDPOINT:http://localhost:4566}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+  endpoint:
+    health:
+      show-details: always
 
 logging:
   structured:
