@@ -1,0 +1,95 @@
+groups:
+  - name: outbox-lab.rules
+    rules:
+      - alert: OutboxLagHigh
+        expr: outbox_lag_seconds > 60
+        for: 2m
+        labels:
+          severity: warning
+          service: outbox-relay
+        annotations:
+          summary: "Outbox lag alto ({{ $value | humanizeDuration }})"
+          description: "O evento PENDING/FAILED mais antigo está aguardando publicação há mais de 60s. Verifique se o outbox-relay está de pé e publicando no ritmo esperado."
+
+      - alert: OutboxLagCritical
+        expr: outbox_lag_seconds > 300
+        for: 1m
+        labels:
+          severity: critical
+          service: outbox-relay
+        annotations:
+          summary: "Outbox lag crítico ({{ $value | humanizeDuration }})"
+          description: "Eventos aguardando publicação há mais de 5 minutos — risco real de atraso perceptível na entrega de eventos de domínio a jusante."
+
+      - alert: OutboxPublishFailureRateHigh
+        expr: |
+          sum(rate(outbox_publish_total{outcome="failure"}[5m]))
+            /
+          sum(rate(outbox_publish_total[5m]))
+          > 0.1
+        for: 5m
+        labels:
+          severity: warning
+          service: outbox-relay
+        annotations:
+          summary: "Taxa de falha de publicação do outbox acima de 10%"
+          description: "{{ $value | humanizePercentage }} das publicações no SQS falharam nos últimos 5 minutos."
+
+      - alert: OutboxDeadLetterEventsDetected
+        expr: increase(outbox_dead_letter_total[15m]) > 0
+        for: 0m
+        labels:
+          severity: critical
+          service: outbox-relay
+        annotations:
+          summary: "Eventos enviados para a Dead Letter Queue"
+          description: "{{ $value }} evento(s) esgotaram as tentativas e foram enviados para payment-events-dlq nos últimos 15 minutos — requer investigação e replay manual."
+
+      - alert: PaymentIdempotencyConflictRateHigh
+        expr: |
+          sum(rate(payment_idempotency_outcome_total{outcome="conflicted"}[5m]))
+            /
+          sum(rate(payment_idempotency_outcome_total[5m]))
+          > 0.05
+        for: 5m
+        labels:
+          severity: warning
+          service: outbox-api
+        annotations:
+          summary: "Taxa de conflito de idempotência acima de 5%"
+          description: "Clientes estão reenviando a mesma Idempotency-Key com payloads diferentes com frequência incomum ({{ $value | humanizePercentage }})."
+
+      - alert: HttpServerErrorRateHigh
+        expr: |
+          sum(rate(http_server_requests_milliseconds_count{uri="/v1/payments",outcome="SERVER_ERROR"}[5m]))
+            /
+          sum(rate(http_server_requests_milliseconds_count{uri="/v1/payments"}[5m]))
+          > 0.05
+        for: 5m
+        labels:
+          severity: critical
+          service: outbox-api
+        annotations:
+          summary: "Taxa de erro 5xx em /v1/payments acima de 5%"
+          description: "{{ $value | humanizePercentage }} das requisições a /v1/payments retornaram erro de servidor nos últimos 5 minutos."
+
+      - alert: HttpLatencyP95High
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(http_server_requests_milliseconds_bucket{uri="/v1/payments"}[5m]))) > 1000
+        for: 5m
+        labels:
+          severity: warning
+          service: outbox-api
+        annotations:
+          summary: "Latência p95 de /v1/payments acima de 1s"
+          description: "p95 atual: {{ $value }}ms."
+
+      - alert: HikariConnectionPoolNearExhaustion
+        expr: |
+          hikaricp_connections_active / hikaricp_connections_max > 0.9
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Pool de conexões HikariCP quase esgotado"
+          description: "{{ $value | humanizePercentage }} das conexões do pool estão em uso — considere aumentar DB_POOL_MAX_SIZE ou investigar conexões presas."

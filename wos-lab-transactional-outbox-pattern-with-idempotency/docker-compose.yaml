@@ -158,11 +158,22 @@ services:
     image: "${PROMETHEUS_IMAGE:-prom/prometheus:latest}"
     volumes:
       - "./observability/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro"
+      - "./observability/prometheus/alert-rules.yml:/etc/prometheus/alert-rules.yml:ro"
       - "prometheus_data:/prometheus"
     depends_on:
       - otel-collector
+      - alertmanager
     ports:
       - "127.0.0.1:9090:9090"
+
+  alertmanager:
+    container_name: "alertmanager"
+    image: "${ALERTMANAGER_IMAGE:-prom/alertmanager:latest}"
+    volumes:
+      - "./observability/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro"
+      - "alertmanager_data:/alertmanager"
+    ports:
+      - "127.0.0.1:9093:9093"
 
   grafana:
     container_name: "grafana"
@@ -179,6 +190,7 @@ services:
       - prometheus
       - tempo
       - jaeger
+      - alertmanager
     ports:
       - "127.0.0.1:3000:3000"
 
@@ -187,3 +199,4 @@ volumes:
   tempo_data:
   prometheus_data:
   grafana_data:
+  alertmanager_data:

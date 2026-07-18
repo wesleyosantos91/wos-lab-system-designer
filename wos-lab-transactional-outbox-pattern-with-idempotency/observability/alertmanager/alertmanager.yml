@@ -1,0 +1,36 @@
+global:
+  resolve_timeout: 5m
+
+route:
+  receiver: default
+  group_by: ["alertname", "service"]
+  group_wait: 30s
+  group_interval: 5m
+  repeat_interval: 4h
+  routes:
+    - matchers:
+        - severity = critical
+      receiver: critical
+      repeat_interval: 1h
+
+receivers:
+  - name: default
+  - name: critical
+
+# Nenhum destino de notificação (Slack/e-mail/PagerDuty/OpsGenie) está configurado
+# por padrão neste laboratório: os alertas ficam visíveis no Alertmanager
+# (http://localhost:9093) e no Grafana, mas não são entregues a ninguém.
+# Para plugar um destino real, adicione um *_configs ao receiver desejado, ex.:
+#
+# receivers:
+#   - name: critical
+#     slack_configs:
+#       - api_url: "https://hooks.slack.com/services/T000/B000/XXXXXXXX"
+#         channel: "#outbox-lab-alerts"
+
+inhibit_rules:
+  - source_matchers:
+      - severity = critical
+    target_matchers:
+      - severity = warning
+    equal: ["alertname", "service"]
