@@ -1,0 +1,15 @@
+server:
+  port: 8083
+
+spring:
+  application:
+    name: inbox-consumer
+
+logging:
+  structured:
+    format:
+      console:
+  pattern:
+    console: "%d{HH:mm:ss.SSS} %-5level [%X{correlationId:--} %X{traceId:--} %X{spanId:--} %X{outboxEventId:--}] %logger{36} - %msg%n"
+  level:
+    io.github.wesleyosantos91: DEBUG
