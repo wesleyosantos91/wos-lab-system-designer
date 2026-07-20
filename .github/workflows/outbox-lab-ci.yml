@@ -4,16 +4,16 @@ on:
   push:
     branches: [main]
     paths:
-      - "wos-lab-transactional-outbox-pattern-with-idempotency/**"
+      - "wos-lab-transactional-outbox-inbox-pattern-with-idempotency/**"
       - ".github/workflows/outbox-lab-ci.yml"
   pull_request:
     paths:
-      - "wos-lab-transactional-outbox-pattern-with-idempotency/**"
+      - "wos-lab-transactional-outbox-inbox-pattern-with-idempotency/**"
       - ".github/workflows/outbox-lab-ci.yml"
 
 defaults:
   run:
-    working-directory: wos-lab-transactional-outbox-pattern-with-idempotency
+    working-directory: wos-lab-transactional-outbox-inbox-pattern-with-idempotency
 
 jobs:
   build:
@@ -28,7 +28,7 @@ jobs:
           distribution: temurin
           java-version: "25"
           cache: maven
-          cache-dependency-path: wos-lab-transactional-outbox-pattern-with-idempotency/**/pom.xml
+          cache-dependency-path: wos-lab-transactional-outbox-inbox-pattern-with-idempotency/**/pom.xml
 
       - name: Build and verify (unit + integration tests, JaCoCo coverage gate)
         run: ./mvnw --batch-mode --no-transfer-progress clean verify
@@ -39,7 +39,7 @@ jobs:
         with:
           name: test-reports
           path: |
-            wos-lab-transactional-outbox-pattern-with-idempotency/**/target/surefire-reports/**
-            wos-lab-transactional-outbox-pattern-with-idempotency/**/target/failsafe-reports/**
-            wos-lab-transactional-outbox-pattern-with-idempotency/**/target/site/jacoco/**
+            wos-lab-transactional-outbox-inbox-pattern-with-idempotency/**/target/surefire-reports/**
+            wos-lab-transactional-outbox-inbox-pattern-with-idempotency/**/target/failsafe-reports/**
+            wos-lab-transactional-outbox-inbox-pattern-with-idempotency/**/target/site/jacoco/**
           retention-days: 14
