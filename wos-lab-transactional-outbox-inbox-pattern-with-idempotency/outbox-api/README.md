@@ -4,7 +4,7 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.0-brightgreen.svg)](https://spring.io/projects/spring-boot)
 [![Status](https://img.shields.io/badge/status-implementado-brightgreen.svg)](#status)
 
-Serviço produtor do laboratório [Transactional Outbox Pattern with Idempotency](../README.md).
+Serviço produtor do laboratório [Transactional Outbox + Inbox Pattern with Idempotency](../README.md).
 Responsável por receber requisições de criação de pagamento, garantir
 idempotência por requisição e persistir o estado de negócio junto ao evento de
 domínio na mesma transação de banco de dados — sem publicar diretamente em
@@ -125,8 +125,8 @@ enviado pelo cliente (gerando um novo apenas se ausente) e grava
 processamento daquele request, inclusive dos beans de resiliência
 (`@ConcurrencyLimit`). O mesmo `correlationId` acompanha o evento de outbox
 gerado por aquele pagamento, permitindo rastrear o fluxo completo (API →
-outbox → `outbox-relay` → SQS) — detalhes no
-[README principal](../README.md#logs-estruturados-e-correlação).
+outbox → `outbox-relay` → SQS → [`inbox-consumer`](../inbox-consumer)) —
+detalhes no [README principal](../README.md#logs-estruturados-e-correlação).
 
 Cada requisição HTTP também vira um span de trace (Micrometer Tracing +
 OpenTelemetry, `traceId`/`spanId` no MDC), exportado via OTLP para o OTel

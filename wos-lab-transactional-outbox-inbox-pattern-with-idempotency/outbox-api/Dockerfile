@@ -6,6 +6,7 @@ COPY pom.xml ./
 COPY shared-contracts/pom.xml shared-contracts/pom.xml
 COPY outbox-api/pom.xml outbox-api/pom.xml
 COPY outbox-relay/pom.xml outbox-relay/pom.xml
+COPY inbox-consumer/pom.xml inbox-consumer/pom.xml
 RUN --mount=type=cache,target=/root/.m2/repository \
     mvn -B -q -pl outbox-api -am dependency:go-offline
 

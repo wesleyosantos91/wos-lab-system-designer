@@ -4,10 +4,10 @@
 [![Spring Boot](https://img.shields.io/badge/Spring%20Boot-4.1.0-brightgreen.svg)](https://spring.io/projects/spring-boot)
 [![Status](https://img.shields.io/badge/status-implementado-brightgreen.svg)](#status)
 
-Serviço consumidor do laboratório [Transactional Outbox Pattern with Idempotency](../README.md).
+Serviço publicador do laboratório [Transactional Outbox + Inbox Pattern with Idempotency](../README.md).
 Responsável por fazer o *relay* (polling + publicação) dos eventos gravados pelo
 [`outbox-api`](../outbox-api) na tabela de outbox, entregando-os de forma
-confiável ao AWS SQS.
+confiável ao AWS SQS, de onde o [`inbox-consumer`](../inbox-consumer) os consome.
 
 ## Responsabilidades
 
@@ -27,7 +27,7 @@ confiável ao AWS SQS.
   `available_at` com backoff exponencial + jitter) em caso de falha.
 - Preservar os campos de correlação (`correlation_id`, `causation_id`,
   `trace_id`) para rastreabilidade ponta a ponta entre o `outbox-api`, o relay
-  e os consumidores finais do evento.
+  e o [`inbox-consumer`](../inbox-consumer), consumidor final do evento.
 - Recuperar periodicamente eventos presos em `PROCESSING` além do
   `lock-timeout` configurado (instância do relay que reivindicou um lote e
   morreu antes de publicar ou marcar o resultado), devolvendo-os para

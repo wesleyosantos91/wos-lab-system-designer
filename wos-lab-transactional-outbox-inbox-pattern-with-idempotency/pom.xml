@@ -17,6 +17,7 @@
         <module>shared-contracts</module>
         <module>outbox-api</module>
         <module>outbox-relay</module>
+        <module>inbox-consumer</module>
     </modules>
 
     <developers>

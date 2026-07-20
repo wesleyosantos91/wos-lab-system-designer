@@ -4,25 +4,29 @@
 [![Status](https://img.shields.io/badge/status-implementado-brightgreen.svg)](#status)
 
 Módulo Java puro (sem Spring, sem `spring-boot-maven-plugin`) com os contratos
-compartilhados entre [`outbox-api`](../outbox-api) e [`outbox-relay`](../outbox-relay):
-o formato do evento publicado no SQS, enums de status/tipo, e metadados de
-correlação. Não contém repositories nem regra de negócio — apenas o que os
-dois lados do outbox precisam concordar para se entenderem.
+compartilhados entre [`outbox-api`](../outbox-api), [`outbox-relay`](../outbox-relay)
+e [`inbox-consumer`](../inbox-consumer): o formato do evento publicado no SQS,
+enums de status/tipo, e metadados de correlação. Não contém repositories nem
+regra de negócio — apenas o que produtor, publicador e consumidor precisam
+concordar para se entenderem.
 
 ## Conteúdo
 
 | Classe | Papel |
 |---|---|
-| `shared.event.OutboxEventEnvelope` | Formato exato da mensagem publicada no SQS (`eventId`, `eventType`, `aggregateType`, `payload` etc.). |
+| `shared.event.OutboxEventEnvelope` | Formato exato da mensagem publicada no SQS pelo `outbox-relay` e desserializada pelo `inbox-consumer` (`eventId`, `eventType`, `aggregateType`, `payload` etc.). |
 | `shared.event.OutboxMessageAttributeKeys` | Nomes das message attributes do SQS (`eventType`, `eventVersion`, `correlationId`, `contentType`). |
 | `shared.event.AggregateType` / `PaymentEventType` | Enums do agregado e do tipo de evento (`PAYMENT` / `PAYMENT_CREATED`). |
-| `shared.outbox.OutboxStatus` | Espelha o `CHECK` constraint de `tb_message_outbox` (`PENDING`/`PROCESSING`/`PUBLISHED`/`FAILED`) — usado pelos dois módulos para não divergir de string mágica. |
+| `shared.outbox.OutboxStatus` | Espelha o `CHECK` constraint de `tb_message_outbox` (`PENDING`/`PROCESSING`/`PUBLISHED`/`FAILED`) — usado por `outbox-api` e `outbox-relay` para não divergir de string mágica. |
 | `shared.correlation.CorrelationContext` | Gera um `correlationId`/`causationId`/`traceId` raiz para uma nova cadeia de eventos; `newRoot(correlationId)` reaproveita um `correlationId` já existente (ex.: de um request HTTP), preservando a correlação entre a chamada de entrada e o evento gerado por ela. |
-| `shared.correlation.MdcKeys` | Nomes de chave usados no MDC pelos dois módulos, garantindo que os logs estruturados de `outbox-api` e `outbox-relay` usem os mesmos campos JSON para correlação — ver [Logs estruturados e correlação](../README.md#logs-estruturados-e-correlação). |
+| `shared.correlation.MdcKeys` | Nomes de chave usados no MDC pelos três módulos, garantindo que os logs estruturados de `outbox-api`, `outbox-relay` e `inbox-consumer` usem os mesmos campos JSON para correlação — ver [Logs estruturados e correlação](../README.md#logs-estruturados-e-correlação). |
 
 `PaymentStatus` e `IdempotencyStatus` propositalmente **não** estão aqui — só o
 `outbox-api` toca `tb_payments`/`tb_idempotency`, então esses enums vivem no
-domínio dele.
+domínio dele. Pelo mesmo motivo, um eventual `InboxStatus` também não está
+aqui: a tabela `tb_message_inbox` do `inbox-consumer` não precisa de um enum de
+status próprio (a presença da linha, deduplicada por `event_id`, já basta —
+ver [README do `inbox-consumer`](../inbox-consumer/README.md)).
 
 ## Como executar
 
@@ -46,9 +50,10 @@ com o mesmo gate de 90% mínimo aplicado no `mvn verify` do
 
 ## Status
 
-Implementado. Estável — mudanças aqui afetam o contrato entre `outbox-api` e
-`outbox-relay`, então qualquer alteração de campo deve ser tratada como uma
-mudança de contrato (versionar `eventVersion` quando necessário).
+Implementado. Estável — mudanças aqui afetam o contrato entre `outbox-api`,
+`outbox-relay` e `inbox-consumer`, então qualquer alteração de campo deve ser
+tratada como uma mudança de contrato (versionar `eventVersion` quando
+necessário).
 
 ## Licença
 

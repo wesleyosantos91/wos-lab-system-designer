@@ -84,6 +84,31 @@ groups:
           summary: "Latência p95 de /v1/payments acima de 1s"
           description: "p95 atual: {{ $value }}ms."
 
+      - alert: InboxDuplicateRateHigh
+        expr: |
+          sum(rate(inbox_process_total{outcome="duplicate"}[5m]))
+            /
+          sum(rate(inbox_process_total[5m]))
+          > 0.2
+        for: 5m
+        labels:
+          severity: warning
+          service: inbox-consumer
+        annotations:
+          summary: "Taxa de eventos duplicados no inbox acima de 20%"
+          description: "{{ $value | humanizePercentage }} dos eventos recebidos em payment-events nos últimos 5 minutos já haviam sido processados — indica redelivery frequente do SQS ou reprocessamento indevido do outbox-relay."
+
+      - alert: InboxProcessingLatencyP95High
+        expr: |
+          histogram_quantile(0.95, sum by (le) (rate(inbox_process_latency_seconds_bucket[5m]))) > 60
+        for: 5m
+        labels:
+          severity: warning
+          service: inbox-consumer
+        annotations:
+          summary: "Latência p95 de processamento do inbox acima de 60s"
+          description: "Tempo entre a ocorrência do evento no outbox-api e seu processamento pelo inbox-consumer está acima do esperado (p95 atual: {{ $value }}s) — verifique o lag do outbox-relay e a saúde do inbox-consumer."
+
       - alert: HikariConnectionPoolNearExhaustion
         expr: |
           hikaricp_connections_active / hikaricp_connections_max > 0.9
