@@ -1,0 +1,44 @@
+name: retry-lab CI
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "wos-lab-retry-exponential-backoff-jitter/**"
+      - ".github/workflows/retry-lab-ci.yml"
+  pull_request:
+    paths:
+      - "wos-lab-retry-exponential-backoff-jitter/**"
+      - ".github/workflows/retry-lab-ci.yml"
+
+defaults:
+  run:
+    working-directory: wos-lab-retry-exponential-backoff-jitter
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up JDK 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: wos-lab-retry-exponential-backoff-jitter/**/pom.xml
+
+      - name: Build and verify (unit tests, JaCoCo coverage gate)
+        run: ./mvnw --batch-mode --no-transfer-progress clean verify
+
+      - name: Publish test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            wos-lab-retry-exponential-backoff-jitter/**/target/surefire-reports/**
+            wos-lab-retry-exponential-backoff-jitter/**/target/site/jacoco/**
+          retention-days: 14

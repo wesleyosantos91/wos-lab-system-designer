@@ -1,0 +1,30 @@
+server:
+  port: 9092
+
+spring:
+  application:
+    name: payment-client
+  threads:
+    virtual:
+      enabled: true
+
+application:
+  gateway:
+    base-url: ${GATEWAY_URL:http://localhost:9091}
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info
+  endpoint:
+    health:
+      show-details: always
+
+logging:
+  structured:
+    format:
+      console: ecs
+  level:
+    io.github.wesleyosantos91: INFO
+    org.springframework.resilience: DEBUG

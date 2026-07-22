@@ -31,7 +31,8 @@ arquitetura no dia a dia.
 
 | Laboratório | Padrão(ões) | Descrição | Status |
 |---|---|---|---|
-| [`wos-lab-transactional-outbox-pattern-with-idempotency`](wos-lab-transactional-outbox-pattern-with-idempotency) | Transactional Outbox, Idempotency Key | Garante consistência entre a escrita de estado de negócio e a publicação de eventos, evitando o problema de *dual write*, com deduplicação de requisições via chave de idempotência. | ✅ Fase 1 concluída |
+| [`wos-lab-transactional-outbox-inbox-pattern-with-idempotency`](wos-lab-transactional-outbox-inbox-pattern-with-idempotency) | Transactional Outbox, Transactional Inbox, Idempotency Key | Garante consistência entre a escrita de estado de negócio e a publicação de eventos, evitando o problema de *dual write*, com deduplicação de requisições (produtor) e de eventos reentregues (consumidor). | ✅ Fase 1 concluída |
+| [`wos-lab-retry-exponential-backoff-jitter`](wos-lab-retry-exponential-backoff-jitter) | Retry, Exponential Backoff, Jitter | Aplica retry declarativo (Spring Framework 7 native resilience) a uma dependência externa instável, com backoff exponencial e jitter para evitar avalanchas de requisições sincronizadas. | ✅ Concluído |
 
 Novos laboratórios serão adicionados progressivamente, cobrindo outros
 padrões de sistemas distribuídos (ex.: Saga, CQRS, Circuit Breaker, Event
@@ -55,7 +56,7 @@ Acesse o diretório do laboratório de interesse e siga as instruções do READM
 específico — cada um é independente e pode ser executado isoladamente:
 
 ```bash
-cd wos-lab-transactional-outbox-pattern-with-idempotency
+cd wos-lab-transactional-outbox-inbox-pattern-with-idempotency
 ```
 
 ## Licença

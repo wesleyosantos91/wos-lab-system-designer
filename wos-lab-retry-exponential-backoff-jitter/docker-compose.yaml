@@ -1,0 +1,43 @@
+services:
+  payment-gateway-simulator:
+    container_name: "payment-gateway-simulator"
+    build:
+      context: .
+      dockerfile: payment-gateway-simulator/Dockerfile
+    ports:
+      - "127.0.0.1:9091:9091"
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - --spider
+        - --quiet
+        - "http://localhost:9091/actuator/health"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
+
+  payment-client:
+    container_name: "payment-client"
+    build:
+      context: .
+      dockerfile: payment-client/Dockerfile
+    ports:
+      - "127.0.0.1:9092:9092"
+    environment:
+      GATEWAY_URL: "http://payment-gateway-simulator:9091"
+    depends_on:
+      payment-gateway-simulator:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - wget
+        - --spider
+        - --quiet
+        - "http://localhost:9092/actuator/health"
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 20s
