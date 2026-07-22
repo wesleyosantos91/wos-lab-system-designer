@@ -164,7 +164,7 @@ independentes disputem o mesmo controle de versionamento de schema.
 .
 ├── pom.xml                     # Aggregator Maven (BOM de Spring Boot/Spring Cloud AWS/MapStruct)
 ├── docker-compose.yaml         # PostgreSQL, LocalStack, as três aplicações e a stack de observabilidade
-├── localstack/init/            # Script que provisiona as filas SQS (payment-events + DLQ)
+├── terraform/                   # Terraform que provisiona as filas SQS no LocalStack (payment-events + DLQ)
 ├── observability/               # Config da stack de observabilidade (OTel Collector, Tempo, Prometheus, Alertmanager, Loki, Promtail, Grafana)
 ├── .env.example                 # Template de variáveis de ambiente (copiar para .env)
 ├── shared-contracts/            # Contratos compartilhados (evento, enums, correlação)
@@ -200,24 +200,36 @@ ser commitado** — ele já está listado no `.gitignore`.
 docker compose up -d
 ```
 
-Isso inicia o PostgreSQL (porta `5432`), o LocalStack com SQS (porta `4566`,
-já provisionando as filas `payment-events` e `payment-events-dlq` via
-[`localstack/init`](localstack/init)) e a stack de observabilidade: OTel
-Collector, Jaeger (UI em `:16686`), Tempo (`:3200`), Prometheus (`:9090`),
-Alertmanager (`:9093`), Loki (`:3100`) + Promtail (coletando logs só dos
-containers deste projeto) e Grafana (`:3000`, sem login — acesso anônimo
-Viewer habilitado, já com os dashboards `Outbox Lab - Overview`/`- Logs`/
-`- Traces` e os alertas ativos visíveis assim que as três aplicações
-começarem a gerar tráfego). Veja a seção
+Isso inicia o PostgreSQL (porta `5432`), o LocalStack com SQS (porta `4566`)
+e a stack de observabilidade: OTel Collector, Jaeger (UI em `:16686`), Tempo
+(`:3200`), Prometheus (`:9090`), Alertmanager (`:9093`), Loki (`:3100`) +
+Promtail (coletando logs só dos containers deste projeto) e Grafana (`:3000`,
+sem login — acesso anônimo Viewer habilitado, já com os dashboards
+`Outbox Lab - Overview`/`- Logs`/`- Traces` e os alertas ativos visíveis
+assim que as três aplicações começarem a gerar tráfego). Veja a seção
 [Observabilidade](#observabilidade) para detalhes.
 
-### 3. Compilar todos os módulos
+### 3. Provisionar as filas SQS via Terraform
+
+As filas `payment-events` e `payment-events-dlq` não sobem mais sozinhas com
+o LocalStack — são provisionadas via [`terraform/`](terraform):
+
+```bash
+cd terraform
+terraform init
+terraform apply
+cd ..
+```
+
+Veja o [README do módulo](terraform/README.md) para detalhes e variáveis.
+
+### 4. Compilar todos os módulos
 
 ```bash
 ./mvnw clean install
 ```
 
-### 4. Executar as aplicações
+### 5. Executar as aplicações
 
 Via Maven, para desenvolvimento local (perfil `local`, logs texto legível):
 
@@ -245,7 +257,7 @@ docker compose up -d --build
 
 Consulte o README de cada módulo para variáveis de ambiente específicas.
 
-### 5. Testar manualmente
+### 6. Testar manualmente
 
 ```bash
 curl -X POST http://localhost:8081/v1/payments \
@@ -418,7 +430,7 @@ em voo.
 ## Dead Letter Queue (DLQ)
 
 Existem duas DLQs de propósitos diferentes coexistindo na mesma fila
-`payment-events-dlq` (provisionada em [`localstack/init`](localstack/init)):
+`payment-events-dlq` (provisionada via [`terraform/`](terraform)):
 
 - **Redrive nativo do SQS** — configurado na `RedrivePolicy` da fila
   `payment-events` (`maxReceiveCount=5`), cobre a falha de um **consumidor**

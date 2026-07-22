@@ -4,3 +4,7 @@
 .localstack/
 **/target/
 docker-compose.override.yml
+terraform/.terraform/
+terraform/*.tfstate
+terraform/*.tfstate.backup
+terraform/*.tfvars

@@ -32,7 +32,7 @@ SQS reentrega a mesma mensagem mais de uma vez.
 - Deixar exceções inesperadas (falha de banco, payload malformado) subirem para o
   listener: a mensagem não é confirmada, o SQS a torna visível novamente após o
   *visibility timeout*, e após `maxReceiveCount` (5, já configurado na fila
-  `payment-events` — ver [`localstack/init/01-create-queues.sh`](../localstack/init/01-create-queues.sh))
+  `payment-events` — ver [`terraform/`](../terraform))
   ela é movida automaticamente para `payment-events-dlq` pela *redrive policy* nativa do
   SQS — sem necessidade de lógica de DLQ própria na aplicação.
 
