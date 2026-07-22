@@ -30,6 +30,9 @@ jobs:
           cache: maven
           cache-dependency-path: wos-lab-transactional-outbox-inbox-pattern-with-idempotency/**/pom.xml
 
+      - name: Prepare .env file
+        run: cp .env.example .env
+
       - name: Build and verify (unit + integration tests, JaCoCo coverage gate)
         run: ./mvnw --batch-mode --no-transfer-progress clean verify
 
