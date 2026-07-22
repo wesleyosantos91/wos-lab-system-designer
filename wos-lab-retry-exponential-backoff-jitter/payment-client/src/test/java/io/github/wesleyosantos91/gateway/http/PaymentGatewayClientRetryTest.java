@@ -73,6 +73,16 @@ class PaymentGatewayClientRetryTest {
         server.verify();
     }
 
+    @Test
+    void translatesConnectionFailureIntoPaymentGatewayException() {
+        RestClient restClient = RestClient.builder().baseUrl("http://localhost:1").build();
+        PaymentGatewayClient client = new PaymentGatewayClient(restClient);
+
+        assertThatThrownBy(() -> client.charge("charge-3", new BigDecimal("10.00")))
+                .isInstanceOf(PaymentGatewayException.class)
+                .hasMessageContaining("inacessível");
+    }
+
     private PaymentGatewayClient bootClient(RestClient restClient) {
         context = new AnnotationConfigApplicationContext();
         context.getBeanFactory().registerSingleton("paymentGatewayRestClient", restClient);
