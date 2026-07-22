@@ -84,6 +84,11 @@ cada `chargeId` pode ter um número configurável de falhas (`failFirstAttempts`
 antes de aprovar — sem depender de aleatoriedade, o que torna a demonstração e
 os testes automatizados reprodutíveis.
 
+| Componente | Responsabilidade |
+|---|---|
+| [`payment-client`](payment-client) | Recebe `POST /v1/payments` e chama o gateway com retry declarativo (`@Retryable`, backoff exponencial + jitter); traduz o esgotamento das tentativas em `503 Service Unavailable`. |
+| [`payment-gateway-simulator`](payment-gateway-simulator) | Simula o parceiro externo instável: aprova ou falha uma cobrança de forma determinística conforme o fault configurado para aquele `chargeId`. |
+
 ## Estrutura do repositório
 
 ```
