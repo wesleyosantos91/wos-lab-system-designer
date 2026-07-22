@@ -31,7 +31,11 @@ jobs:
           cache-dependency-path: wos-lab-transactional-outbox-inbox-pattern-with-idempotency/**/pom.xml
 
       - name: Prepare .env file
-        run: cp .env.example .env
+        env:
+          LOCALSTACK_AUTH_TOKEN: ${{ secrets.LOCALSTACK_AUTH_TOKEN }}
+        run: |
+          cp .env.example .env
+          sed -i "s|^LOCALSTACK_AUTH_TOKEN=.*|LOCALSTACK_AUTH_TOKEN=${LOCALSTACK_AUTH_TOKEN}|" .env
 
       - name: Build and verify (unit + integration tests, JaCoCo coverage gate)
         run: ./mvnw --batch-mode --no-transfer-progress clean verify
